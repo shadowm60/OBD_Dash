@@ -295,3 +295,21 @@ to measure before printing: see `CAD/README.md`.
 3. Live data screens: Drive / Race / Tune (done)
 4. SD card logging (done)
 5. Back cover for the car (designed in `CAD/`, waiting for measurements, not printed)
+6. Live data from manufacturer blocks (Hyundai/Kia first; their engine ECU answers KWP
+   only). Packed blocks: KWP `21 01` / `21 02`, UDS `22 0100..0105`; byte layouts are not
+   published and are found by watching bytes change.
+   - **L1 (built, not run yet):** Read data on the Diag page sends `21 xx` / whole read
+     requests and shows a byte table with change marks; the PC tool has Probe and Watch
+     request (see "PC tool").
+   - **Waiting for a trace from the car**, then L2. To collect, with the PC tool on ECM:
+     1. Probe "KWP 21 01..FE" and "OBD 09 00..0A": save the console text.
+     2. Watch `21 01` (then each other answering block): note the byte offsets that move
+        at idle -> revving, cold -> warm, throttle closed -> open, and the readings of
+        OBD rpm / coolant / IAT / battery at the same time (to match scale and offset).
+     3. If `21` is refused (NRC 22 / 7F / 11), try "KWP session" (`10 81`) first.
+   - **L2:** `[field]` section in the database (block request, byte offset, type, scale,
+     offset, unit, name), a Live data page polling the blocks back to back with a CSV
+     log, simulator answers built from the fields.
+   - **L3 (only if agreed):** UDS `2A` periodic / `2C` dynamic DIDs. Also check the CAN
+     page for broadcast traffic on the OBD port and try an opendbc Hyundai DBC on the
+     Dash page.

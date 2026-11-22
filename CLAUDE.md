@@ -421,6 +421,12 @@ Hyundai/Kia (Kefico/Bosch) ECUs return packed live blocks: KWP `21 01` / `21 02`
   offsets (objects.diag_did_raw_table, unscii_8, recolor: amber = just changed, cyan =
   changed before), Live every 0.5 s. PC tool: quick buttons 21 01 / 09 02/04/06, Probe
   (ranges, stops after 3x NRC 11), Watch window (per byte min / max / changes, u16).
+- **Next session starts here (2026-11-22): waiting for the owner's trace from the
+  Hyundai** (README Roadmap 6 lists what to collect: Probe 21 01..FE + 09 00..0A output,
+  Watch notes of moving byte offsets vs idle / rev / warm-up / throttle with OBD readings
+  alongside). With it: put the first fields into `sd/db/diag/hyundai.txt` (owner's file,
+  untracked, ECM still marked `uds`: suggest `kwp`), then build L2. If 21 is refused, check
+  whether 10 81 first helps; if the ECU answers nothing at all, get a raw `can_` log.
 - L2: `[field]` section (ecu | request | byte offset | type | scale | offset | unit |
   name; offset = data byte after the echoed ID, as in the byte table) + a Live data page
   polling blocks back to back, CSV log; simulator answers 21 from the fields.

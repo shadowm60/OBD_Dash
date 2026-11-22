@@ -9,7 +9,13 @@ docs/diag_db.md; parsing, checking and the simulator are tools/diagdb.py.
 
 Dash connection: the dash's IP (Wi-Fi page) and the PC tool PIN shown on the
 dash (Wi-Fi or Diag page). The dash only forwards read requests (3E, 10 01 /
-10 03, 22, 19) and only while OBD is disconnected on the dash.
+10 03 / 10 81, UDS 22 / 19, KWP 1A / 21 / 18, OBD 01 / 09) and only while OBD
+is disconnected on the dash.
+
+Exploring an ECU: Probe tries a range of identifiers (e.g. KWP 21 01..FF) and
+lists the ones that answer; Watch repeats one request and shows each data byte
+with min / max and how often it changed, so the bytes behind a live value
+(rpm, temperature, ...) can be found.
 """
 import json
 import os
@@ -64,6 +70,21 @@ class Dash:
         self._call('POST', '/up/diag/' + urllib.parse.quote(name), body=data, timeout=20)
 
 
+def data_header(req):
+    """Answer bytes before the data: positive SID + echoed identifier."""
+    return {0x22: 3, 0x21: 2, 0x1A: 2, 0x09: 2}.get(req[0], 1) if req else 1
+
+
+def byte_table(data):
+    """Data bytes, 16 per row with offsets (the offsets a [field] would use)."""
+    rows = []
+    for i in range(0, len(data), 16):
+        chunk = data[i:i + 16]
+        txt = ''.join(chr(b) if 32 <= b < 127 else '.' for b in chunk)
+        rows.append(f'    {i:02X}: {chunk.hex(" ").upper():<47}  {txt}')
+    return rows
+
+
 def describe(db, ecu, req, rsp):
     """Response bytes -> readable lines."""
     if rsp is None:
@@ -80,6 +101,8 @@ def describe(db, ecu, req, rsp):
             data = rsp[3:]
             txt = ''.join(chr(b) if 32 <= b < 127 else '.' for b in data)
             out.append(f'{did:04X} (not in the database), {len(data)} bytes, text "{txt}"')
+            if len(data) > 4:
+                out += byte_table(data)
     elif rsp[0] == 0x5A and len(rsp) >= 2:
         local_id = rsp[1]
         d = db.kwp_id_for(ecu, local_id) if db else None
@@ -89,6 +112,17 @@ def describe(db, ecu, req, rsp):
             data = rsp[2:]
             txt = ''.join(chr(b) if 32 <= b < 127 else '.' for b in data)
             out.append(f'{local_id:02X} (not in the database), {len(data)} bytes, text "{txt}"')
+    elif rsp[0] == 0x61 and len(rsp) >= 2:
+        out.append(f'KWP local ID {rsp[1]:02X}: {len(rsp) - 2} data bytes')
+        out += byte_table(rsp[2:])
+    elif rsp[0] == 0x49 and len(rsp) >= 2:
+        data = rsp[2:]
+        name = {0x02: 'VIN', 0x04: 'calibration ID', 0x06: 'CVN', 0x0A: 'ECU name'}.get(rsp[1], f'info type {rsp[1]:02X}')
+        if rsp[1] in (0x02, 0x04, 0x0A) and data:
+            txt = ''.join(chr(b) if 32 <= b < 127 else ' ' for b in data[1:]).strip()   # data[0] = item count
+            out.append(f'OBD {name}: "{txt}"')
+        else:
+            out.append(f'OBD {name}: {data.hex(" ").upper()}')
     elif rsp[0] == 0x59 and len(rsp) >= 3 and rsp[1] == 0x02:
         n = (len(rsp) - 3) // 4
         out.append(f'{n} DTC(s)')
@@ -249,8 +283,19 @@ class App(tk.Tk):
         for text, req in (('Tester present', '3E 00'), ('VIN', '22 F1 90'), ('Part number', '22 F1 87'),
                           ('Software', '22 F1 89'), ('DTCs', '19 02 FF'), ('Extended session', '10 03'),
                           ('KWP session', '10 81'), ('KWP ID 80', '1A 80'),
-                          ('KWP DTCs', '18 00 FF 00')):
+                          ('KWP DTCs', '18 00 FF 00'), ('KWP data 01', '21 01'),
+                          ('OBD VIN', '09 02'), ('CAL ID', '09 04'), ('CVN', '09 06')):
             ttk.Button(quick, text=text, command=lambda r=req: (self.req.set(r), self.send())).pack(side='left', padx=2)
+        explore = ttk.Frame(f)
+        explore.pack(fill='x', pady=2)
+        ttk.Label(explore, text='Probe').pack(side='left')
+        self.probe_sel = ttk.Combobox(explore, width=30, state='readonly', values=[p[0] for p in PROBES])
+        self.probe_sel.current(0)
+        self.probe_sel.pack(side='left', padx=4)
+        self.probe_btn = ttk.Button(explore, text='Start probe', command=self.probe)
+        self.probe_btn.pack(side='left', padx=2)
+        ttk.Button(explore, text='Watch request...', command=self.watch).pack(side='left', padx=12)
+        self.probe_job = None
         self.log = tk.Text(f, height=20, font=('monospace', 10))
         self.log.pack(fill='both', expand=True, pady=4)
         self.last_identifier = None
@@ -455,22 +500,11 @@ class App(tk.Tk):
         if not req:
             return
         self._say(f'> {ecu.name} {ecu.tx:03X}: {req.hex(" ").upper()}' + ('   (built-in simulator)' if self.local.get() else ''))
-        if self.local.get():
-            rsp = self.sim.respond(ecu, req)
-        else:
-            try:
-                r = Dash(self.ip.get(), self.pin.get()).uds(ecu.tx, ecu.rx, req)
-            except DashError as e:
-                self._say(f'  {e}')
-                return
-            if r.get('state') == 'done':
-                rsp = bytes.fromhex(r.get('data', ''))
-            elif r.get('state') == 'negative':
-                rsp = bytes([0x7F, req[0], int(r.get('nrc', '0'), 16)])
-            else:
-                self._say(f'  {r.get("state")} {r.get("error", "")}'.rstrip())
-                self.add_btn.configure(state='disabled')
-                return
+        rsp, err = self._request(ecu, req)
+        if err:
+            self._say(f'  {err}')
+            self.add_btn.configure(state='disabled')
+            return
         for line in describe(self.db, ecu, req, rsp):
             self._say('  ' + line)
         if rsp and rsp[0] == 0x50 and len(rsp) >= 2:
@@ -487,6 +521,103 @@ class App(tk.Tk):
         elif rsp and rsp[0] == 0x5A and len(rsp) >= 2:
             self.last_identifier = ('kwp', ecu, rsp[1], rsp[2:])
         self.add_btn.configure(state='normal' if self.last_identifier else 'disabled')
+
+    def _request(self, ecu, req):
+        """One request -> (answer bytes or None for no answer, error text or None).
+        A negative answer comes back as 7F sid nrc."""
+        if self.local.get():
+            return self.sim.respond(ecu, req), None
+        try:
+            r = Dash(self.ip.get(), self.pin.get()).uds(ecu.tx, ecu.rx, req)
+        except DashError as e:
+            return None, str(e)
+        if r.get('state') == 'done':
+            return bytes.fromhex(r.get('data', '')), None
+        if r.get('state') == 'negative':
+            return bytes([0x7F, req[0], int(r.get('nrc', '0'), 16)]), None
+        if r.get('state') == 'timeout':
+            return None, None
+        return None, f'{r.get("state")} {r.get("error", "")}'.rstrip()
+
+    def _console_ecu(self, what):
+        ecu = self.db.ecu(self.ecu_sel.get()) if self.ecu_sel.get() else None
+        if ecu is None:
+            messagebox.showinfo(what, 'Choose an ECU first (add one on the ECUs tab, or open a database).', parent=self)
+        return ecu
+
+    # ---- probe: which identifiers of a range answer
+    def probe(self):
+        if self.probe_job:
+            self.probe_job['stop'] = True
+            return
+        ecu = self._console_ecu('Probe')
+        if ecu is None:
+            return
+        name, prefix, first, last, width = PROBES[self.probe_sel.current()]
+        self.probe_job = job = dict(ecu=ecu, prefix=prefix, width=width, ids=list(range(first, last + 1)),
+                                    pos=0, found=[], refused={}, silent=0, stop=False, unsupported=0)
+        self.probe_btn.configure(text='Stop probe')
+        self._say(f'> probe {ecu.name}: {name} ({len(job["ids"])} requests)' +
+                  ('   (built-in simulator)' if self.local.get() else ''))
+        self.after(1, self._probe_step)
+
+    def _probe_step(self):
+        job = self.probe_job
+        if job['stop'] or job['pos'] >= len(job['ids']):
+            self._probe_done()
+            return
+        ident = job['ids'][job['pos']]
+        job['pos'] += 1
+        req = job['prefix'] + ident.to_bytes(job['width'], 'big')
+        rsp, err = self._request(job['ecu'], req)
+        if err:
+            self._say(f'  {req.hex(" ").upper()}: {err} - probe stopped')
+            self._probe_done()
+            return
+        if rsp is None:
+            job['silent'] += 1
+        elif rsp[0] == 0x7F and len(rsp) >= 3:
+            job['refused'][rsp[2]] = job['refused'].get(rsp[2], 0) + 1
+            if rsp[2] == 0x11:
+                job['unsupported'] += 1
+                if job['unsupported'] >= 3 and not job['found']:
+                    self._say(f'  service {req[0]:02X} not supported by {job["ecu"].name} - probe stopped')
+                    self._probe_done()
+                    return
+        else:
+            data = rsp[data_header(req):]
+            job['found'].append((req, len(data)))
+            self._say(f'  {req.hex(" ").upper()}: {len(data)} data bytes  {data[:16].hex(" ").upper()}'
+                      f'{" ..." if len(data) > 16 else ""}')
+        if job['pos'] % 32 == 0:
+            self.status.set(f'probe: {job["pos"]} / {len(job["ids"])}, {len(job["found"])} answered')
+        self.after(5, self._probe_step)
+
+    def _probe_done(self):
+        job = self.probe_job
+        self.probe_job = None
+        self.probe_btn.configure(text='Start probe')
+        refused = ', '.join(f'NRC {k:02X} {NRC.get(k, "")} x{v}' for k, v in sorted(job['refused'].items()))
+        self._say(f'  probe done: {job["pos"]} asked, {len(job["found"])} answered'
+                  f'{", " + str(job["silent"]) + " no answer" if job["silent"] else ""}'
+                  f'{"; refused: " + refused if refused else ""}')
+        if job['found']:
+            self._say('  answering: ' + ', '.join(r.hex(' ').upper() for r, _ in job['found']))
+        self.status.set('probe finished')
+
+    # ---- watch: repeat one request, show which bytes change
+    def watch(self):
+        ecu = self._console_ecu('Watch')
+        if ecu is None:
+            return
+        try:
+            req = bytes.fromhex(self.req.get())
+        except ValueError:
+            req = b''
+        if not req:
+            messagebox.showerror('Watch', 'Type the request first (e.g. 21 01) in the Request field.', parent=self)
+            return
+        WatchWindow(self, ecu, req)
 
     def add_seen_did(self):
         if not self.last_identifier:
@@ -519,6 +650,103 @@ class App(tk.Tk):
         if self._discard_ok():
             self._save_cfg()
             self.destroy()
+
+
+# name, request prefix, first id, last id, id bytes
+PROBES = (
+    ('KWP 21 01..FE (live data blocks)', b'\x21', 0x01, 0xFE, 1),
+    ('KWP 1A 80..9F (identification)', b'\x1A', 0x80, 0x9F, 1),
+    ('UDS 22 0100..01FF (Hyundai/Kia live)', b'\x22', 0x0100, 0x01FF, 2),
+    ('UDS 22 F180..F1FF (identification)', b'\x22', 0xF180, 0xF1FF, 2),
+    ('UDS 22 F400..F4FF (OBD PIDs over UDS)', b'\x22', 0xF400, 0xF4FF, 2),
+    ('OBD 09 00..0A (vehicle information)', b'\x09', 0x00, 0x0A, 1),
+)
+
+
+class WatchWindow(tk.Toplevel):
+    """Repeats one request and shows every data byte: value, min, max, number of
+    changes. Rows that changed in the last answer are orange, rows that changed
+    before light blue: rev the engine, warm it up, and see which bytes follow."""
+
+    PERIODS = ('0.2 s', '0.5 s', '1 s', '2 s')
+
+    def __init__(self, app, ecu, req):
+        super().__init__(app)
+        self.app, self.ecu, self.req = app, ecu, req
+        self.title(f'Watch {ecu.name}: {req.hex(" ").upper()}')
+        self.geometry('640x620')
+        top = ttk.Frame(self)
+        top.pack(fill='x', padx=6, pady=4)
+        self.run_btn = ttk.Button(top, text='Pause', command=self.toggle)
+        self.run_btn.pack(side='left', padx=2)
+        ttk.Button(top, text='Reset min / max', command=self.reset).pack(side='left', padx=2)
+        ttk.Label(top, text='  every').pack(side='left')
+        self.period = ttk.Combobox(top, width=6, state='readonly', values=self.PERIODS)
+        self.period.current(1)
+        self.period.pack(side='left', padx=2)
+        self.info = tk.StringVar()
+        ttk.Label(self, textvariable=self.info, anchor='w').pack(fill='x', padx=6)
+        self.text = tk.Text(self, font=('monospace', 10))
+        self.text.pack(fill='both', expand=True, padx=6, pady=4)
+        self.text.tag_configure('now', background='#ffc070')
+        self.text.tag_configure('before', background='#c8e4ff')
+        self.running = True
+        self.reset()
+        self.protocol('WM_DELETE_WINDOW', self.close)
+        self.after(1, self.step)
+
+    def reset(self):
+        self.prev = None
+        self.lo, self.hi, self.changes = [], [], []
+        self.count = self.missed = 0
+
+    def toggle(self):
+        self.running = not self.running
+        self.run_btn.configure(text='Pause' if self.running else 'Run')
+
+    def close(self):
+        self.running = False
+        self.destroy()
+
+    def step(self):
+        if not self.winfo_exists():
+            return
+        period = int(float(self.period.get().split()[0]) * 1000)
+        if self.running:
+            rsp, err = self.app._request(self.ecu, self.req)
+            ok = rsp is not None and not err and rsp[0] == (self.req[0] + 0x40) & 0xFF
+            if ok:
+                self.show(rsp[data_header(self.req):])
+            else:
+                self.missed += 1
+                why = err or ('no answer' if rsp is None else describe(None, self.ecu, self.req, rsp)[-1])
+                self.info.set(f'{self.count} answers, {self.missed} failed - last: {why}')
+        self.after(period, self.step)
+
+    def show(self, data):
+        n = len(data)
+        if self.prev is None or len(self.prev) != n:
+            self.lo, self.hi, self.changes = list(data), list(data), [0] * n
+            self.prev = bytes(data)
+        now = [data[i] != self.prev[i] for i in range(n)]
+        for i in range(n):
+            self.lo[i] = min(self.lo[i], data[i])
+            self.hi[i] = max(self.hi[i], data[i])
+            self.changes[i] += now[i]
+        self.prev = bytes(data)
+        self.count += 1
+        y = self.text.yview()
+        self.text.delete('1.0', 'end')
+        self.text.insert('end', 'byte  hex  dec   min  max  changes   u16 (this+next)\n')
+        for i in range(n):
+            u16 = f'{data[i] << 8 | data[i + 1]:5d}' if i + 1 < n else ''
+            line = f' {i:02X}   {data[i]:02X}  {data[i]:3d}   {self.lo[i]:3d}  {self.hi[i]:3d}  {self.changes[i]:6d}   {u16}\n'
+            tag = 'now' if now[i] else 'before' if self.changes[i] else ()
+            self.text.insert('end', line, tag)
+        self.text.yview_moveto(y[0])
+        moving = sum(1 for c in self.changes if c)
+        self.info.set(f'{self.count} answers, {self.missed} failed, {n} data bytes, {moving} changing'
+                      f' (orange = changed now, blue = changed before)')
 
 
 def _list_of(db, key):

@@ -58,6 +58,8 @@ uint32_t code;
 diagdb_parse_dtc("P0301", &code);        /* also "P0301-1C" or "030100"; false if malformed */
 char buf[10]; diagdb_format_dtc(code, buf);
 diagdb_decode(d, data, len, out, sizeof out);   /* 0x62 data bytes → "850 rpm" / "WVW…" / "01 02 0A" */
+diagdb_read_request_ok(req, len);  /* the read-only allow list (Read data field, web_svc /api/uds):
+                                      3E, 10 01/03/81, 22, 19, 1A, 21, 18, 09, 01 */
 ```
 
 ## Data types

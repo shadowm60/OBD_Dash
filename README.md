@@ -86,7 +86,7 @@ the page buttons and a status line (OBD, REC, Wi-Fi, BLE, SD card, clock) on eve
 | **OBD** | Connect / disconnect, ECU status, MIL telltale next to Connect while connected (red = MIL on, amber = stored codes without MIL, green = none; tap = DTC page), the three live views, Select parameters, read speed, log parameters. Uses the **Car interface** chosen on the IO page |
 | **DTC** | Read / clear / save the trouble codes, freeze frame. Read (and Clear, freeze frame) connect to the ECU first when OBD is not connected; it stays connected afterwards |
 | **Dash** | 3 x 3 tiles with signals decoded from a CAN broadcast (rusEFI first) with a DBC file in `/db/dbc/` on the SD card (upload it on the web page); `--` when a signal stops. **Settings**: DBC file, base ID (bus ID of the DBC's first message; rusEFI's CAN base is configurable, default 512 = 0x200; all 11-bit IDs move with it), All signals (table). **Tap a tile** to choose its signal and warning / alarm limits (below / above): amber = warning, red blinking = alarm. Layout and limits are saved per DBC in `/db/dash/<dbc>.txt` (`1 = RPM | whi=6500 ahi=7200`), editable by hand. Listen only. Source = the **Car interface** (IO page): board CAN at the CAN page bitrate, or the BLE adapter in monitor mode (ID filter from the DBC; paused while OBD uses the adapter) |
-| **Diag** | Diagnostics over UDS and KWP/ISO-TP from a database file per make in `/db/diag/` on the SD card (upload it on the web page): choose the file, **Scan ECUs** probes each candidate CAN ID pair (UDS first, then a KWP session probe; `kwp` entries probe KWP first), list who answers; **Scan + DTCs** also reads each answering ECU's trouble codes, **Save report** writes all of them to `dtc_scan_<date>.txt`; **tap an ECU**: Identification (UDS DIDs or configured KWP local IDs), Read DTCs, Clear DTCs (asks first), Save to SD (`dtc_<ECU>_<date>.txt`), **Read data**: an identifier from the database or typed in hex; format and simulator notes in [docs/diag_db.md](docs/diag_db.md), starter file `sd/db/diag/generic.txt`, checker / simulator helper `tools/diagdb.py` |
+| **Diag** | Diagnostics over UDS and KWP/ISO-TP from a database file per make in `/db/diag/` on the SD card (upload it on the web page): choose the file, **Scan ECUs** probes each candidate CAN ID pair (UDS first, then a KWP session probe; `kwp` entries probe KWP first), list who answers; **Scan + DTCs** also reads each answering ECU's trouble codes, **Save report** writes all of them to `dtc_scan_<date>.txt`; **tap an ECU**: Identification (UDS DIDs or configured KWP local IDs), Read DTCs, Clear DTCs (asks first), Save to SD (`dtc_<ECU>_<date>.txt`), **Read data**: an identifier from the database, or typed: a DID (`F190`), a KWP local ID (`01` = `21 01`, ReadDataByLocalIdentifier) or a whole read request with spaces (`09 02`, `1A 90`); answers as a byte table with offsets, Live (every 0.5 s) marks bytes that just changed (amber) or changed before (cyan); format and simulator notes in [docs/diag_db.md](docs/diag_db.md), starter file `sd/db/diag/generic.txt`, checker / simulator helper `tools/diagdb.py` |
 | **CAN** | Board CAN bus monitor: every ID on the bus (DLC, last data, count, period; our own OBD requests too), frames/s, peak, bus load, error counters. Bitrate and listen-only (only while OBD is disconnected; Connect switches listen-only off). Raw log options |
 | **Wi-Fi** | Scan, connect, forget, auto connect; IP, RSSI, SNTP time (stored in the RTC), address of the log file web page |
 | **BLE** | 10 s scan, connect + pair, GATT services, forget bonds; Adapter console: raw commands to a BLE ELM327 adapter (ATZ, ATI, ATRV, 0100, custom) |
@@ -229,8 +229,15 @@ cached image; values placed on a meter must sit inside a panel, like the tiles d
   answer is shown decoded. It goes through the dash (IP + the **PC tool PIN** shown on
   the dash's Wi-Fi / Diag page; OBD must be disconnected on the dash) or, ticked, to the
   built-in simulator. **Add this DID** turns an answer into a database entry. The dash
-  only forwards read requests (3E, 10 01 / 10 03, 22, 19); wrong PINs are slowed down,
-  10 lock the API until the dash restarts.
+  only forwards read requests (3E, 10 01 / 10 03 / 10 81, UDS 22 / 19, KWP 1A / 21 / 18,
+  OBD 01 / 09); wrong PINs are slowed down, 10 lock the API until the dash restarts.
+- **Probe**: tries a range on the chosen ECU (KWP `21 01..FE`, `1A 80..9F`, UDS
+  `22 0100..01FF`, `F180..F1FF`, `F400..F4FF`, OBD `09 00..0A`) and lists what answers;
+  stops early when the service itself is not supported.
+- **Watch request**: repeats the request in the field (e.g. `21 01`) every 0.2-2 s and
+  shows each data byte with min / max / number of changes (orange = changed now, blue =
+  before) and the u16 of it and the next byte: rev the engine or let it warm up to find
+  the bytes behind a value.
 
 ## Logging
 

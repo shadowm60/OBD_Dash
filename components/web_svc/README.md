@@ -47,8 +47,9 @@ const char *pin = web_svc_pin();   /* 4-digit, new each boot; shown on the Wi-Fi
   download, delete and upload.
 - The **UDS API** is gated by a 4-digit PIN, new per boot (`esp_random`). A
   wrong PIN costs a 1 s delay; after 10 wrong tries it locks until reboot.
-- Only **read** services are allowed over the API (`3E`, `10 01/03`, `22`,
-  `19`); the handler rejects anything else.
+- Only **read** services are allowed over the API (`3E`, `10 01/03/81`, UDS `22` / `19`, KWP `1A` / `21` / `18`, OBD `01` / `09`);
+  the handler rejects anything else. The list is `diagdb_read_request_ok()`
+  (components/diagdb), the same one the Diag page's Read data field uses.
 - `/api/uds` returns `409` while OBD is connected (comsm owns the link).
 
 ## Gotchas

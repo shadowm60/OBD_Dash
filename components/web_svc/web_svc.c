@@ -18,6 +18,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "comsm.h"
+#include "diagdb.h"
 
 static const char *TAG = "web_svc";
 
@@ -332,20 +333,6 @@ const char *web_svc_pin(void)
     return s_pin;
 }
 
-/* Read-only services used by UDS and KWP diagnostics. */
-static bool allowed(const uint8_t *req, int len)
-{
-    switch (req[0]) {
-    case 0x3E: return len == 2;
-    case 0x10: return len == 2 && (req[1] == 0x01 || req[1] == 0x03 || req[1] == 0x81);
-    case 0x1A: return len == 2;
-    case 0x22: return len >= 3 && (len - 1) % 2 == 0;
-    case 0x19: return len >= 2;
-    case 0x18: return len >= 2 && len <= 7;
-    default:   return false;
-    }
-}
-
 static esp_err_t json(httpd_req_t *req, const char *status, const char *body)
 {
     httpd_resp_set_status(req, status);
@@ -406,9 +393,9 @@ static esp_err_t uds_post(httpd_req_t *req)
     if (!tx[0] || !rx[0] || *e1 || *e2 || t > 0x7FF || r > 0x7FF || n <= 0) {
         return json(req, "400 Bad Request", "{\"error\":\"tx, rx: 11-bit hex IDs; req: 1..7 hex bytes\"}");
     }
-    if (!allowed(data, n)) {
+    if (!diagdb_read_request_ok(data, n)) {
         return json(req, "403 Forbidden",
-                    "{\"error\":\"only read requests: UDS 22/19 and KWP 1A/18, plus 3E and diagnostic sessions\"}");
+                    "{\"error\":\"only read requests: UDS 22/19, KWP 1A/21/18, OBD 01/09, 3E and diagnostic sessions\"}");
     }
     /* the Diag page may be using the link: wait up to 2 s for a free slot */
     esp_err_t err = ESP_ERR_INVALID_STATE;

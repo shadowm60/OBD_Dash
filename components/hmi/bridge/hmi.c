@@ -68,6 +68,10 @@ void hmi_init(void)
     if (objects.dash_signal_table != NULL) {
         lv_obj_set_style_text_font(objects.dash_signal_table, &lv_font_unscii_8, 0);
     }
+    if (objects.diag_did_raw_table != NULL) {
+        lv_obj_set_style_text_font(objects.diag_did_raw_table, &lv_font_unscii_8, 0);
+        lv_label_set_recolor(objects.diag_did_raw_table, true);     /* changed bytes */
+    }
     screen_init(cfg.brightness, cfg.screen_timeout_idx);
     view_home_init();
     view_display_init();

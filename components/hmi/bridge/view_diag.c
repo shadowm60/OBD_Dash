@@ -10,9 +10,12 @@
  *              decoded), Clear DTCs (14 FF FF FF after a confirmation, then read
  *              again), Save to SD (dtc_<ECU>_<date>.txt).
  *              diag_ecu_title, diag_ecu_text.
- *   diag_did   read one DID (C3): database DIDs of the ECU (diag_did_list /
- *              diag_did_sel, entry 0 = the hex field diag_did_hex), Read, Live
- *              (every second); diag_did_result (decoded), diag_did_raw (bytes).
+ *   diag_did   read data: database DIDs / KWP IDs of the ECU (diag_did_list /
+ *              diag_did_sel), entry 0 = the field diag_did_hex: a DID (22), a KWP
+ *              local ID (21) or a whole read request with spaces (diagdb_read_
+ *              request_ok: 21 01, 09 02, ...). Read, Live (every 0.5 s);
+ *              diag_did_result (decoded), diag_did_raw = byte table with offsets
+ *              (objects.diag_did_raw_table, unscii_8, recolor: changed bytes).
  *
  * Requests go one after the other through comsm (UDS or KWP over ISO-TP on the
  * chosen car interface), only while OBD is not connected. Scan probes candidate
@@ -109,12 +112,19 @@ static uint16_t     s_did_ids[MAX_DID_LIST];
 static int          s_ndid_list;
 EXT_RAM_BSS_ATTR static char s_did_opts[MAX_DID_LIST * 72 + 32];
 static bool         s_did_entered;
-static uint16_t     s_did;                  /* DID being read */
+static uint8_t      s_did_req[7];           /* request being read (22 DID, 1A / 21 ID, ...) */
+static int          s_did_req_len;
 static bool         s_live;
 static int64_t      s_did_next_us;
 static uint32_t     s_did_count;
-EXT_RAM_BSS_ATTR static char s_did_res[160];
-EXT_RAM_BSS_ATTR static char s_did_raw[COMSM_UDS_MAX * 3 + 160];
+EXT_RAM_BSS_ATTR static char s_did_res[192];
+EXT_RAM_BSS_ATTR static char s_did_raw[5120];
+/* byte table: last answer's data bytes, and which bytes changed since the request
+ * was chosen (bit 0: in the last answer, bit 1: at any time) */
+EXT_RAM_BSS_ATTR static uint8_t s_did_prev[COMSM_UDS_MAX];
+EXT_RAM_BSS_ATTR static uint8_t s_did_moved[COMSM_UDS_MAX];
+static int          s_did_prev_len = -1;
+#define LIVE_PERIOD_US  500000              /* Live: one read every 0.5 s */
 
 static void clear_results(void);
 static void stamp(char *out, size_t len);
@@ -603,38 +613,89 @@ static void dtc_result(const comsm_uds_result_t *r)
     }
 }
 
+/* Response bytes before the data: positive SID + the echoed identifier. */
+static int did_header(void)
+{
+    switch (s_did_req[0]) {
+    case 0x22: return 3;
+    case 0x21: case 0x1A: case 0x09: return 2;
+    default:   return 1;
+    }
+}
+
+static void did_req_text(char *out, size_t len)
+{
+    size_t o = 0;
+    out[0] = '\0';
+    for (int i = 0; i < s_did_req_len && o + 4 < len; i++) {
+        o += snprintf(out + o, len - o, "%s%02X", i ? " " : "", s_did_req[i]);
+    }
+}
+
+/* Data bytes as a table of 16 per row with offsets; bytes changed in this answer
+ * amber, bytes that changed before cyan (label recolor, objects.diag_did_raw_table). */
+static size_t did_table(const uint8_t *p, int n, char *out, size_t len)
+{
+    bool same = s_did_prev_len == n;
+    size_t o = snprintf(out, len, "    ");
+    for (int c = 0; c < 16 && c < n; c++) {
+        o += snprintf(out + o, len - o, " %02X", c);
+    }
+    for (int i = 0; i < n && o + 40 < len; i++) {
+        if (i % 16 == 0) {
+            o += snprintf(out + o, len - o, "\n%02X: ", i);
+        }
+        uint8_t m = s_did_moved[i] & 2;
+        if (same && p[i] != s_did_prev[i]) {
+            m = 3;
+        }
+        s_did_moved[i] = m;
+        const char *col = (m & 1) ? "FFB000" : m ? "40C0FF" : NULL;
+        o += col ? snprintf(out + o, len - o, " #%s %02X#", col, p[i])
+                 : snprintf(out + o, len - o, " %02X", p[i]);
+    }
+    if (!same) {
+        memset(s_did_moved + n, 0, sizeof(s_did_moved) - n);
+    }
+    memcpy(s_did_prev, p, n);
+    s_did_prev_len = n;
+    return o;
+}
+
 static void did_result(const comsm_uds_result_t *r)
 {
-    char when[32];
+    char when[32], rq[24];
     stamp(when, sizeof(when));
+    did_req_text(rq, sizeof(rq));
     s_did_count++;
-    bool kwp = ecu_uses_kwp(s_ecu);
-    const diagdb_did_t *d = kwp ? NULL : diagdb_find_did(&s_db, s_ecu, s_did);
-    const diagdb_kwp_id_t *kd = kwp ? diagdb_find_kwp_id(&s_db, s_ecu, (uint8_t)s_did) : NULL;
-    bool valid = kwp
-                 ? r->state == COMSM_UDS_DONE && r->len >= 2 && r->data[0] == 0x5A && r->data[1] == (uint8_t)s_did
-                 : r->state == COMSM_UDS_DONE && r->len >= 3 && r->data[0] == 0x62 &&
-                   (r->data[1] << 8 | r->data[2]) == s_did;
+    int hdr = did_header();
+    bool valid = r->state == COMSM_UDS_DONE && r->len >= hdr && r->data[0] == (uint8_t)(s_did_req[0] + 0x40) &&
+                 memcmp(r->data + 1, s_did_req + 1, hdr - 1) == 0;
+    /* identifiers from the database are decoded */
+    const diagdb_did_t *d = NULL;
+    const diagdb_kwp_id_t *kd = NULL;
+    if (s_did_req[0] == 0x22 && s_did_req_len == 3) {
+        d = diagdb_find_did(&s_db, s_ecu, (uint16_t)(s_did_req[1] << 8 | s_did_req[2]));
+    } else if (s_did_req[0] == 0x1A) {
+        kd = diagdb_find_kwp_id(&s_db, s_ecu, s_did_req[1]);
+    }
     if (valid) {
-        const uint8_t *p = r->data + (kwp ? 2 : 3);
-        int n = r->len - (kwp ? 2 : 3);
+        const uint8_t *p = r->data + hdr;
+        int n = r->len - hdr;
         char v[96];
         if (d) {
             diagdb_decode(d, p, n, v, sizeof(v));
-            snprintf(s_did_res, sizeof(s_did_res), "%04X  %.48s:  %s", s_did, d->name, v);
+            snprintf(s_did_res, sizeof(s_did_res), "%s  %.48s:  %s", rq, d->name, v);
         } else if (kd) {
             diagdb_did_t value = { .type = kd->type, .scale = kd->scale, .offset = kd->offset };
             strlcpy(value.unit, kd->unit, sizeof(value.unit));
             diagdb_decode(&value, p, n, v, sizeof(v));
-            snprintf(s_did_res, sizeof(s_did_res), "%02X  %.48s:  %s", (uint8_t)s_did, kd->name, v);
+            snprintf(s_did_res, sizeof(s_did_res), "%s  %.48s:  %s", rq, kd->name, v);
         } else {
-            snprintf(s_did_res, sizeof(s_did_res), kwp ? "%02X  (not in the database): %d bytes"
-                         : "%04X  (not in the database): %d bytes", kwp ? (uint8_t)s_did : s_did, n);
+            snprintf(s_did_res, sizeof(s_did_res), "%s: %d data bytes%s", rq, n,
+                     s_did_req[0] == 0x22 || s_did_req[0] == 0x1A ? " (not in the database)" : "");
         }
-        size_t o = snprintf(s_did_raw, sizeof(s_did_raw), "raw (%d bytes):", n);
-        for (int i = 0; i < n && o + 4 < sizeof(s_did_raw); i++) {
-            o += snprintf(s_did_raw + o, sizeof(s_did_raw) - o, " %02X", p[i]);
-        }
+        size_t o = did_table(p, n, s_did_raw, sizeof(s_did_raw));
         bool text = n > 0;
         for (int i = 0; i < n; i++) {
             text &= (p[i] >= 0x20 && p[i] < 0x7F) || p[i] == 0 || p[i] == 0xFF;
@@ -642,22 +703,24 @@ static void did_result(const comsm_uds_result_t *r)
         if (text && o + n + 16 < sizeof(s_did_raw)) {
             o += snprintf(s_did_raw + o, sizeof(s_did_raw) - o, "\ntext: \"");
             for (int i = 0; i < n; i++) {
-                s_did_raw[o++] = (p[i] >= 0x20 && p[i] < 0x7F) ? (char)p[i] : '.';
+                /* '#' would start a recolor */
+                s_did_raw[o++] = (p[i] >= 0x20 && p[i] < 0x7F && p[i] != '#') ? (char)p[i] : '.';
             }
             o += snprintf(s_did_raw + o, sizeof(s_did_raw) - o, "\"");
         }
-        snprintf(s_did_raw + o, sizeof(s_did_raw) - o, "\n%s, read %lu time%s", when,
-                 (unsigned long)s_did_count, s_did_count == 1 ? "" : "s");
+        snprintf(s_did_raw + o, sizeof(s_did_raw) - o, "\n%s, read %lu time%s%s", when,
+                 (unsigned long)s_did_count, s_did_count == 1 ? "" : "s",
+                 s_did_count > 1 ? "  (#FFB000 amber# = just changed, #40C0FF cyan# = changed before)" : "");
     } else {
         if (r->state == COMSM_UDS_NEGATIVE) {
-            snprintf(s_did_res, sizeof(s_did_res), kwp ? "%02X: %s (NRC %02X)" : "%04X: %s (NRC %02X)",
-                     kwp ? (uint8_t)s_did : s_did, nrc_text(r->nrc), r->nrc);
+            snprintf(s_did_res, sizeof(s_did_res), "%s: %s (NRC %02X)", rq, nrc_text(r->nrc), r->nrc);
         } else if (r->state == COMSM_UDS_TIMEOUT) {
-            snprintf(s_did_res, sizeof(s_did_res), kwp ? "%02X: no answer" : "%04X: no answer",
-                     kwp ? (uint8_t)s_did : s_did);
+            snprintf(s_did_res, sizeof(s_did_res), "%s: no answer", rq);
+        } else if (r->state == COMSM_UDS_DONE) {
+            snprintf(s_did_res, sizeof(s_did_res), "%s: unexpected answer (%u bytes, starts %02X)", rq, r->len,
+                     r->len ? r->data[0] : 0);
         } else {
-            snprintf(s_did_res, sizeof(s_did_res), kwp ? "%02X: error %s" : "%04X: error %s",
-                     kwp ? (uint8_t)s_did : s_did, r->error);
+            snprintf(s_did_res, sizeof(s_did_res), "%s: error %s", rq, r->error);
         }
         snprintf(s_did_raw, sizeof(s_did_raw), "%s, read %lu time%s", when, (unsigned long)s_did_count,
                  s_did_count == 1 ? "" : "s");
@@ -722,11 +785,8 @@ static void job_step(void)
             }
             break;
         case JOB_DID:
-            if (ecu_uses_kwp(ecu)) {
-                req[0] = 0x1A; req[1] = (uint8_t)s_did; len = 2;
-            } else {
-                req[0] = 0x22; req[1] = s_did >> 8; req[2] = s_did & 0xFF; len = 3;
-            }
+            memcpy(req, s_did_req, s_did_req_len);
+            len = s_did_req_len;
             break;
         default: return;
         }
@@ -1002,7 +1062,7 @@ static void did_enter(void)
     s_ndid_list = 0;
     bool kwp = ecu_uses_kwp(s_ecu);
     size_t o = snprintf(s_did_opts, sizeof(s_did_opts), kwp
-                        ? "(KWP local ID typed in the field ->)" : "(DID typed in the field ->)");
+                        ? "(field: local ID for 21, or request ->)" : "(field: DID, or request ->)");
     if (kwp) {
         for (int i = 0; i < s_db.nkwp_id && s_ndid_list < MAX_DID_LIST; i++) {
             const diagdb_kwp_id_t *d = &s_db.kwp_ids[i];
@@ -1030,43 +1090,89 @@ static void did_enter(void)
     uv_int(&v_did_sel, s_ndid_list ? 1 : 0);
     s_live = false;
     s_did_count = 0;
+    s_did_req_len = 0;
+    s_did_prev_len = -1;
     s_did_res[0] = s_did_raw[0] = '\0';
 }
 
-/* DID chosen on the page; false (and a message) if none */
-static bool chosen_did(uint16_t *did)
+/* Request chosen on the page -> req / len; false (and a message) if none.
+ * List entry: 22 DID (UDS) or 1A local ID (KWP). Field: 4 hex digits = 22 DID
+ * (UDS ECU), 2 hex digits = 21 local ID (KWP ECU, ReadDataByLocalIdentifier),
+ * with spaces = a whole read request (21 01, 1A 90, 09 02, 22 01 00). */
+static bool chosen_request(uint8_t *req, int *len)
 {
+    bool kwp = ecu_uses_kwp(s_ecu);
     int sel = uv_get_int(&v_did_sel, 0);
     if (sel >= 1 && sel <= s_ndid_list) {
-        *did = s_did_ids[sel - 1];
+        uint16_t id = s_did_ids[sel - 1];
+        if (kwp) {
+            req[0] = 0x1A; req[1] = (uint8_t)id; *len = 2;
+        } else {
+            req[0] = 0x22; req[1] = id >> 8; req[2] = id & 0xFF; *len = 3;
+        }
         return true;
     }
-    char t[8];
+    char t[24];
     uv_get_str(&v_did_hex, t, sizeof(t));
-    char *end;
-    unsigned long v = strtoul(t, &end, 16);
-    bool kwp = ecu_uses_kwp(s_ecu);
-    if (t[0] == '\0' || *end != '\0' || v > (kwp ? 0xFF : 0xFFFF)) {
-        view_show_message("Read data", kwp
-                          ? "Choose a KWP local ID, or type 2 hex digits (e.g. 80) in the field."
-                          : "Choose a DID from the list, or type 4 hex digits (e.g. F190) in the field.");
-        return false;
+    bool spaced = strchr(t, ' ') != NULL;
+    int digits = 0, n = 0;
+    bool ok = true;
+    uint8_t b[16];
+    for (const char *c = t; *c && ok; c++) {
+        if (*c == ' ') {
+            ok = digits % 2 == 0;           /* no half bytes: "2 101" */
+            continue;
+        }
+        char h[2] = { *c, 0 };
+        char *e;
+        unsigned v = (unsigned)strtoul(h, &e, 16);
+        ok = *e == '\0' && n < (int)sizeof(b);
+        if (ok) {
+            if (digits % 2 == 0) b[n++] = (uint8_t)(v << 4); else b[n - 1] |= (uint8_t)v;
+            digits++;
+        }
     }
-    *did = (uint16_t)v;
-    return true;
+    ok &= digits % 2 == 0 && n > 0;
+    if (ok && !spaced) {
+        if (!kwp && n == 2) {
+            req[0] = 0x22; req[1] = b[0]; req[2] = b[1]; *len = 3;
+            return true;
+        }
+        if (kwp && n == 1) {
+            req[0] = 0x21; req[1] = b[0]; *len = 2;
+            return true;
+        }
+        ok = false;
+    }
+    if (ok && n <= 7 && diagdb_read_request_ok(b, n)) {
+        memcpy(req, b, n);
+        *len = n;
+        return true;
+    }
+    view_show_message("Read data", ok
+                      ? "Only read requests: 22 (UDS), 21 / 1A (KWP), 09 / 01 (OBD), up to 7 bytes."
+                      : kwp ? "Choose a KWP ID, type a local ID (01 = 21 01), or a whole request with spaces "
+                              "(1A 90, 09 02)."
+                            : "Choose a DID, type 4 hex digits (F190 = 22 F1 90), or a whole request with "
+                              "spaces (09 02).");
+    return false;
 }
 
 static void did_start(void)
 {
-    uint16_t did;
-    if (s_ecu < 0 || !chosen_did(&did)) {
+    uint8_t req[7];
+    int len;
+    if (s_ecu < 0 || !chosen_request(req, &len)) {
         s_live = false;
         return;
     }
-    if (did != s_did) {
-        s_did_count = 0;
+    if (len != s_did_req_len || memcmp(req, s_did_req, len) != 0) {
+        s_did_count = 0;                    /* other request: new byte table */
+        s_did_prev_len = -1;
+        memset(s_did_moved, 0, sizeof(s_did_moved));
     }
-    s_did = did;
+    memcpy(s_did_req, req, len);
+    s_did_req_len = len;
     start_job(JOB_DID);
 }
 
@@ -1090,6 +1196,8 @@ void view_diag_did_live(void)
     }
     s_live = true;
     s_did_next_us = 0;
+    s_did_prev_len = -1;                    /* the change marks start with this run */
+    memset(s_did_moved, 0, sizeof(s_did_moved));
 }
 
 static void update_did_page(void)
@@ -1104,15 +1212,15 @@ static void update_did_page(void)
     }
     int64_t now = esp_timer_get_time();
     if (s_live && s_job == JOB_NONE && now >= s_did_next_us) {
-        s_did_next_us = now + 1000000;
+        s_did_next_us = now + LIVE_PERIOD_US;
         did_start();
     }
     const diagdb_ecu_t *e = &s_db.ecus[s_ecu];
     uv_strf(&v_did_title, "%s  (%03X / %03X) - %s%s", e->name, e->tx, e->rx,
-            ecu_uses_kwp(s_ecu) ? "read ECU ID (1A)" : "read data by identifier (22)",
+            ecu_uses_kwp(s_ecu) ? "KWP: list = 1A ID, field 01 = 21 01" : "UDS: 22 DID",
             s_job == JOB_DID ? "  - reading..." : "");
     uv_str(&v_did_live, s_live ? "Stop live" : "Live");
-    uv_str(&v_did_result, s_did_res[0] ? s_did_res : "Choose a DID and press Read (or Live: every second).");
+    uv_str(&v_did_result, s_did_res[0] ? s_did_res : "Choose an entry or type an ID / request, then Read (or Live: every 0.5 s).");
     uv_str(&v_did_raw, s_did_raw);
 }
 

@@ -349,3 +349,22 @@ void diagdb_decode(const diagdb_did_t *d, const uint8_t *data, int len, char *ou
     v = v * d->scale + d->offset;
     snprintf(out, out_len, d->unit[0] ? "%g %s" : "%g", v, d->unit);
 }
+
+bool diagdb_read_request_ok(const uint8_t *req, int len)
+{
+    if (len < 1) {
+        return false;
+    }
+    switch (req[0]) {
+    case 0x3E: return len == 2;
+    case 0x10: return len == 2 && (req[1] == 0x01 || req[1] == 0x03 || req[1] == 0x81);
+    case 0x1A: return len == 2;
+    case 0x21: return len == 2;
+    case 0x22: return len >= 3 && (len - 1) % 2 == 0;
+    case 0x19: return len >= 2;
+    case 0x18: return len >= 2 && len <= 7;
+    case 0x09: return len == 2;
+    case 0x01: return len >= 2 && len <= 7;
+    default:   return false;
+    }
+}

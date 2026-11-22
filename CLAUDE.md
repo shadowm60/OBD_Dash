@@ -411,6 +411,23 @@ else went to it; ends on 10 01 to it, a session on another ECU, OBD connect, 10 
 without a request. Status `session_open/type/tx/rx` -> Diag status line, /api/status
 `session`, PC tool. diagdb.Simulator: sessions per ECU with S3 = 5 s, `events`.
 
+**L. Live data from manufacturer blocks (2026-11-22, Hyundai engine ECU = KWP only)**
+Hyundai/Kia (Kefico/Bosch) ECUs return packed live blocks: KWP `21 01` / `21 02`, UDS
+`22 0100..0105`. Byte layouts are not published: found by watching bytes change.
+- **L1 built, not run yet:** shared read-only allow list `diagdb_read_request_ok()` (3E,
+  10 01/03/81, 22, 19, 1A, 21, 18, 09, 01) for web_svc `/api/uds` and the Read data
+  field. Read data field: 4 digits = 22 DID (UDS), 2 digits = 21 local ID (KWP; the list
+  entries stay 1A), with spaces = whole request (`09 02`). Answer = byte table with
+  offsets (objects.diag_did_raw_table, unscii_8, recolor: amber = just changed, cyan =
+  changed before), Live every 0.5 s. PC tool: quick buttons 21 01 / 09 02/04/06, Probe
+  (ranges, stops after 3x NRC 11), Watch window (per byte min / max / changes, u16).
+- L2: `[field]` section (ecu | request | byte offset | type | scale | offset | unit |
+  name; offset = data byte after the echoed ID, as in the byte table) + a Live data page
+  polling blocks back to back, CSV log; simulator answers 21 from the fields.
+- L3 (only if the owner agrees): UDS 2A periodic / 2C dynamic DIDs (2C writes a RAM
+  definition: beyond the read-only list). Also try an opendbc Hyundai DBC on the Dash page
+  if the OBD port shows broadcast traffic.
+
 **D. Database on the SD card + PC tool**
 - `/sdcard/db/`: `manifest.json` (version, files, checksums), `ecus/<make>.json` (name,
   address, request/response CAN ID, protocol), `dtc/<make>_<ecu>.tsv` (code, text),

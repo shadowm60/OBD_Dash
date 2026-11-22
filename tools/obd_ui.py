@@ -694,12 +694,15 @@ def page_diag_did(b):
     return [
         b.panel(CX, TOP, CW, CH, [
             b.label('diag_did_title', 0, 0, iw, 16, GREY, expr=True),
-            b.dropdown('diag_did_list', 'diag_did_sel', 0, 26, iw - 200, font=16),
-            b.textarea('diag_did_hex', iw - 190, 26, 190, 'DID hex', maxlen=4, accepted='0123456789abcdefABCDEF'),
+            b.dropdown('diag_did_list', 'diag_did_sel', 0, 26, iw - 250, font=16),
+            # DID (F190), KWP local ID (01) or a whole request with spaces (21 01, 09 02)
+            b.textarea('diag_did_hex', iw - 240, 26, 240, 'ID / request', maxlen=20,
+                       accepted='0123456789abcdefABCDEF '),
             b.button('Read', 0, 84, 150, 44, 'diag_did_read', ACCENT, font=16),
             b.button('diag_did_live_text', 160, 84, 150, 44, 'diag_did_live', font=16, expr=True),
-            b.label('diag_did_result', 0, 146, iw, 24, expr=True, wrap=True),
-            b.label('diag_did_raw', 0, 216, iw, 12, GREY, expr=True, wrap=True),
+            b.label('diag_did_result', 0, 140, iw, 20, expr=True, wrap=True),
+            # byte table (bridge: unscii_8, recolor = changed bytes)
+            ident(b.label('diag_did_raw', 0, 200, iw, 12, GREY, expr=True, wrap=True), 'diag_did_raw_table'),
             b.button('Back to\nECU', iw - 164, CH - 26 - 60, 164, 60, 'nav_diag_ecu', font=16),
         ]),
     ]

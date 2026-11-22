@@ -88,6 +88,13 @@ void diagdb_format_dtc(uint32_t code, char *buf);
 /* Identifier data bytes -> text ("850 rpm", "WVW...", "01 02 0A"). */
 void diagdb_decode(const diagdb_did_t *d, const uint8_t *data, int len, char *out, int out_len);
 
+/* True if req is one of the read-only requests the dash sends on request of the
+ * user (Read data field, PC tool API): 3E xx, 10 01 / 10 03 / 10 81, 22 DID..,
+ * 19 xx.., 1A xx, 18 .. (<= 7 bytes), 21 xx (KWP ReadDataByLocalIdentifier),
+ * 09 xx (OBD vehicle information), 01 PID.. (OBD current data). Never 14, 27,
+ * 2E, 31, 3B and the rest. */
+bool diagdb_read_request_ok(const uint8_t *req, int len);
+
 #ifdef __cplusplus
 }
 #endif

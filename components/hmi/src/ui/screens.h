@@ -847,9 +847,9 @@ typedef struct _objects_t {
     lv_obj_t *obj759;
     lv_obj_t *obj760;
     lv_obj_t *obj761;
+    lv_obj_t *diag_did_raw_table;
     lv_obj_t *obj762;
     lv_obj_t *obj763;
-    lv_obj_t *obj764;
 } objects_t;
 
 extern objects_t objects;

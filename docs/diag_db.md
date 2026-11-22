@@ -124,6 +124,8 @@ completed this cycle, 0x80 warning indicator (MIL) requested.
 | `22 hh ll` | read DID | `62 hh ll` + data; unknown or no sim value: `7F 22 31` |
 | `19 02 mm` | DTCs by status mask | `59 02 FF` + per DTC (status & mm != 0): 3 DTC bytes + status |
 | `1A ll` | KWP read ECU identification by local ID | `5A ll` + the configured `[kwp_id]` data |
+| `21 ll` | KWP ReadDataByLocalIdentifier (live data block; Read data field `01`, PC tool Probe / Watch) | not simulated yet (`7F 21 11`) |
+| `09 ii` | OBD vehicle information (`09 02` VIN, `09 04` CAL ID, `09 06` CVN), Read data field `09 02` | not simulated (`7F 09 11`) |
 | `18 ...` | KWP read DTCs by status | `58 nn` + `nn` records of 2 DTC bytes + status; request bytes are configured per ECU (default `18 00 FF 00`) |
 | `19 01 mm` | number of DTCs | `59 01 FF 01 nn nn` |
 | `14 FF FF FF` (UDS) / `14 FF 00` (KWP) | clear all DTCs | `54`; the simulator forgets its DTCs until restart |

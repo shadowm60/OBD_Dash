@@ -35,6 +35,14 @@ int main(int argc, char **argv)
     CHECK(diagdb_parse_dtc("B1234", &c) && c == 0x923400);
     CHECK(diagdb_parse_dtc("030100", &c) && c == 0x030100);
     CHECK(!diagdb_parse_dtc("X0301", &c) && !diagdb_parse_dtc("P03011", &c));
+    CHECK(diagdb_read_request_ok((const uint8_t *)"\x21\x01", 2));
+    CHECK(diagdb_read_request_ok((const uint8_t *)"\x09\x02", 2));
+    CHECK(diagdb_read_request_ok((const uint8_t *)"\x22\x01\x00", 3));
+    CHECK(!diagdb_read_request_ok((const uint8_t *)"\x22\x01", 2));
+    CHECK(!diagdb_read_request_ok((const uint8_t *)"\x21\x01\x02", 3));
+    CHECK(!diagdb_read_request_ok((const uint8_t *)"\x14\xFF\x00", 3));
+    CHECK(!diagdb_read_request_ok((const uint8_t *)"\x2E\xF1\x90\x00", 4));
+    CHECK(!diagdb_read_request_ok((const uint8_t *)"\x10\x02", 2));
     char b[16];
     diagdb_format_dtc(0xC10087, b);
     CHECK(strcmp(b, "U0100-87") == 0);

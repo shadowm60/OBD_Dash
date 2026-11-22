@@ -307,6 +307,10 @@ to measure before printing: see `CAD/README.md`.
         at idle -> revving, cold -> warm, throttle closed -> open, and the readings of
         OBD rpm / coolant / IAT / battery at the same time (to match scale and offset).
      3. If `21` is refused (NRC 22 / 7F / 11), try "KWP session" (`10 81`) first.
+   - **OBDb** (github.com/OBDb, CC BY-SA 4.0) has candidate layouts for these blocks per
+     model (`Hyundai-i20`: 7E0 `21 00..B3`, 7E1 `21 A0`, ABS / steering `21 01`), all
+     unverified for the 2012 i20 PB: the trace checks them. Plan: the PC tool imports a
+     model + year from OBDb into our database file (with attribution).
    - **L2:** `[field]` section in the database (block request, byte offset, type, scale,
      offset, unit, name), a Live data page polling the blocks back to back with a CSV
      log, simulator answers built from the fields.

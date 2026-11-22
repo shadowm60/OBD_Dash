@@ -427,6 +427,23 @@ Hyundai/Kia (Kefico/Bosch) ECUs return packed live blocks: KWP `21 01` / `21 02`
   alongside). With it: put the first fields into `sd/db/diag/hyundai.txt` (owner's file,
   untracked, ECM still marked `uds`: suggest `kwp`), then build L2. If 21 is refused, check
   whether 10 81 first helps; if the ECU answers nothing at all, get a raw `can_` log.
+- **Owner's car: Hyundai i20 PB, 2012** (1st generation, 2008-2014).
+- **OBDb (github.com/OBDb, CC BY-SA 4.0, attribution + share-alike on converted files)**:
+  one repo per model, `signalsets/v3/default.json` (schema: OBDb/.schemas signals.json):
+  commands {hdr, rax, cmd {"21": "01"} / {"22": "E001"}, freq, filter / dbgfilter years,
+  dbg} with signals {id, name, path, fmt {bix (bit index), len (bits), blsb (little
+  endian), sign, mul, div, add, min, max, unit}}. `Hyundai-i20`: 7E0 21 00..B3 (RPM,
+  voltage in 21 01; O2 / speed 21 02; timing 21 13; knock 21 16; misfires 21 1D; ...),
+  7E1 21 A0 / A1, 7D1 21 01 wheel speeds, 7D4 21 01 steering angle; ALL 21 commands
+  `dbg` without a year filter (generic Hyundai template, incl. diesel / LPG / DCT
+  blocks); tests/ only for 2015+. So for the 2012 PB the layouts are unverified
+  candidates: the owner's trace checks them. Open: whether bix counts from the 61 byte
+  or after `61 01` (RPM = bix 56 len 16 blsb in 21 01 decides it).
+- Plan (agreed direction 2026-11-22): `[field]` modelled on OBDb fmt (bit index, bit
+  length, byte order, sign, mul/div/add); PC tool "Import from OBDb" (model + year ->
+  our db file with attribution header, `dbg` entries marked unverified); no lookup on
+  the dash (HTTPS + JSON + 100-400 KB per model, no Wi-Fi in the car). VIN (09 02) only
+  gives make (WMI) + year (char 10), the model is chosen by hand.
 - L2: `[field]` section (ecu | request | byte offset | type | scale | offset | unit |
   name; offset = data byte after the echoed ID, as in the byte table) + a Live data page
   polling blocks back to back, CSV log; simulator answers 21 from the fields.

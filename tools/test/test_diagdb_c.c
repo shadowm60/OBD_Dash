@@ -24,6 +24,8 @@ static const char *TEXT =
     "* | P0301 | Cylinder 1 misfire detected\n"
     "Engine | P0301 | Cylinder 1 misfire (engine) | 2F\n"
     "Engine | U0100-87 | Lost communication with ECM | 08\n"
+    "[field]\n"
+    "Engine | 21 01 | Engine RPM | 56 | 16 | le | 0.25 | | rpm\n"
     "[bogus]\n"
     "x | y\n";
 
@@ -60,7 +62,8 @@ int main(int argc, char **argv)
     fclose(f);
     CHECK(db.necu == 3 && db.ndid == 5 && db.nkwp_id == 2 && db.ndtc == 3);
     CHECK(db.skipped == 2);                     /* [bogus] + its line */
-    CHECK(strncmp(db.error, "line 18", 7) == 0);
+    CHECK(db.nfield_skipped == 1);              /* [field]: known, not used on the dash yet */
+    CHECK(strncmp(db.error, "line 20", 7) == 0);
     int eng = diagdb_find_ecu(&db, "engine"), clu = diagdb_find_ecu(&db, "Cluster");
     CHECK(eng == 0 && clu == 1 && ecus[1].tx == 0x714 && ecus[1].rx == 0x77E);
     int airbag = diagdb_find_ecu(&db, "Airbag");

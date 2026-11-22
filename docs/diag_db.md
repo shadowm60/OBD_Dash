@@ -27,7 +27,9 @@ Engine   | 90 | VIN (current) | ascii
 Engine   | P0301 | Cylinder 1 misfire detected | 2F
 ```
 
-- Sections `[ecu]`, `[did]`, `[kwp_id]`, `[dtc]`, in any order, each may appear more than once.
+- Sections `[ecu]`, `[did]`, `[kwp_id]`, `[field]`, `[dtc]`, in any order, each may appear more than once.
+- `# source: <text>` lines (attribution of imported data, e.g. OBDb) are kept when the
+  PC tool saves the file; other comments are not.
 - One entry per line, columns separated by `|`, spaces around them ignored.
   Trailing empty columns can be left out.
 - `#` starts a comment (whole line, or the rest of a line).
@@ -41,7 +43,7 @@ Engine   | P0301 | Cylinder 1 misfire detected | 2F
 | tx | request CAN ID (11-bit hex), the dash sends to this |
 | rx | response CAN ID (11-bit hex), the ECU answers on this |
 | protocol | `uds`, `kwp`, or `auto`; all use ISO-TP over the configured CAN IDs |
-| services *(sim)* | service IDs the simulated ECU answers, hex, space separated. Others get NRC 0x11 (service not supported). Empty defaults to `10 3E 22 19 14` for `uds`, `10 3E 1A 18 14` for `kwp`, and both sets for `auto` |
+| services *(sim)* | service IDs the simulated ECU answers, hex, space separated. Others get NRC 0x11 (service not supported). Empty defaults to `10 3E 22 19 14` for `uds`, `10 3E 1A 21 18 14` for `kwp`, and both sets for `auto` |
 | KWP DTC request | complete KWP ReadDTCByStatus request in hex, including `18`; default `18 00 FF 00`. KWP variants differ, so this is editable per ECU |
 
 **Scan behavior:** `uds` and `auto` try UDS Tester Present (`3E 00`) first, then
@@ -95,6 +97,38 @@ Types (multi-byte numbers are big-endian):
 The simulator turns a physical sim value back into raw: raw = (value - offset) / scale,
 rounded. The `[kwp_id]` simulator uses the same value conversion.
 
+### [field]: values inside a data block (KWP 21 ll, UDS 22 hh ll)
+
+Manufacturer live data often comes as one block with many values, e.g. Hyundai / Kia
+KWP `21 01` (battery voltage, rpm, temperatures, ...). Each `[field]` line is one value:
+
+```
+[field]
+# ecu | request | name | bit | bits | flags | scale | offset | unit | sim
+ECM | 21 01 | Engine RPM                | 56  | 16 | le unverified | 0.25 |     | rpm | 800..6000
+ECM | 21 01 | Engine coolant temperature | 200 | 8  | unverified    | 0.75 | -48 | C   | 90
+```
+
+| Column | Meaning |
+|---|---|
+| ecu | ECU name or `*` |
+| request | the block request: `21 ll` (KWP ReadDataByLocalIdentifier) or `22 hh ll` (UDS) |
+| name | shown on the dash / PC tool |
+| bit | first bit, decimal, counted from the most significant bit of the first data byte after the echoed identifier (`61 ll` / `62 hh ll`): `bit / 8` is the offset in the Read data byte table, `bit % 8` the bit in that byte (0 = MSB) |
+| bits | length in bits, 1..64 |
+| flags | space separated: `le` = bytes in little-endian order (bits a multiple of 8), `s` = signed (two's complement), `unverified` = not confirmed on a car |
+| scale / offset | physical = raw x scale + offset (empty = 1 / 0) |
+| unit | e.g. `rpm`, `C`, `V` |
+| sim *(sim)* | simulator value or sweep `a..b`; the simulator answers a `21 ll` / `22 hh ll` request from the fields of that block (bytes without a field are 0) |
+
+This is the model of OBDb's signal sets (`bix`, `len`, `blsb`, `sign`, `mul`/`div`/`add`),
+checked against OBDb's recorded answers; `tools/obdb_import.py` (and the PC tool's
+"Import from OBDb") converts them. OBDb data is CC BY-SA 4.0: the importer adds a
+`# source:` line with the attribution, and a file with imported fields stays under
+CC BY-SA 4.0.
+
+The dash reads `[field]` lines but does not use them yet (Live data page: roadmap L2).
+
 ### [dtc]: trouble code texts, simulated faults
 
 | Column | Meaning |
@@ -124,7 +158,7 @@ completed this cycle, 0x80 warning indicator (MIL) requested.
 | `22 hh ll` | read DID | `62 hh ll` + data; unknown or no sim value: `7F 22 31` |
 | `19 02 mm` | DTCs by status mask | `59 02 FF` + per DTC (status & mm != 0): 3 DTC bytes + status |
 | `1A ll` | KWP read ECU identification by local ID | `5A ll` + the configured `[kwp_id]` data |
-| `21 ll` | KWP ReadDataByLocalIdentifier (live data block; Read data field `01`, PC tool Probe / Watch) | not simulated yet (`7F 21 11`) |
+| `21 ll` | KWP ReadDataByLocalIdentifier (live data block; Read data field `01`, PC tool Probe / Watch) | `61 ll` + data built from the block's `[field]` sim values; no fields: `7F 21 31` |
 | `09 ii` | OBD vehicle information (`09 02` VIN, `09 04` CAL ID, `09 06` CVN), Read data field `09 02` | not simulated (`7F 09 11`) |
 | `18 ...` | KWP read DTCs by status | `58 nn` + `nn` records of 2 DTC bytes + status; request bytes are configured per ECU (default `18 00 FF 00`) |
 | `19 01 mm` | number of DTCs | `59 01 FF 01 nn nn` |

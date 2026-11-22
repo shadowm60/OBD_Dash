@@ -131,5 +131,69 @@ try:
 except diagdb.DbError:
     pass
 
+# [field]: values inside a block, bit 0 = MSB of the first data byte after 61 ll
+FT = """[ecu]
+Engine | 7E0 | 7E8 | kwp
+[field]
+Engine | 21 01 | RPM     | 16 | 16 | le | 0.25 |     | rpm | 800..800
+Engine | 21 01 | Coolant | 32 | 8  |    | 0.75 | -48 | C   | 90
+Engine | 21 01 | Fan     | 41 | 1  | unverified |   |     |     | 1
+Engine | 21 01 | Trim    | 48 | 16 | s  | 0.1  |     | %   | -5
+"""
+fdb = diagdb.parse(FT)
+eng = fdb.ecu('Engine')
+check(len(fdb.fields) == 4 and fdb.fields[2].flag('unverified') and fdb.fields[0].flag('le'), 'field parse')
+data = bytes([0, 0, 0x80, 0x0C, 0xB8, 0x40, 0xFF, 0xCE])   # RPM 0x0C80 LE = 800, coolant 0xB8, fan bit 1
+check(diagdb.field_value(fdb.fields[0], data) == 800, 'field le')
+check(diagdb.field_value(fdb.fields[1], data) == 0xB8 * 0.75 - 48, 'field scale offset')
+check(diagdb.field_value(fdb.fields[2], data) == 1, 'field single bit')
+check(abs(diagdb.field_value(fdb.fields[3], data) - (-5.0)) < 1e-9, 'field signed')
+check(diagdb.field_value(fdb.fields[3], data[:7]) is None, 'field beyond the data')
+rsp = diagdb.Simulator(fdb).respond(eng, bytes.fromhex('2101'))
+check(rsp[:2] == b'\x61\x01' and [diagdb.field_value(f, rsp[2:]) for f in fdb.fields] == [800, 90, 1, -5],
+      'simulator answers 21 from the fields')
+check(diagdb.Simulator(fdb).respond(eng, bytes.fromhex('2102')) == b'\x7F\x21\x31', 'unknown block')
+fdb.sources.append('OBDb test. CC BY-SA 4.0')
+check(diagdb.parse(diagdb.dump(fdb)) == fdb, 'field + source round trip')
+for bad in ('Engine | 23 01 | X | 0 | 8', 'Engine | 21 01 | X | 0 | 12 | le', 'Engine | 21 01 | X | 0 | 8 | big',
+            'Nobody | 21 01 | X | 0 | 8', 'Engine | 21 01 |  | 0 | 8'):
+    try:
+        diagdb.parse('[ecu]\nEngine | 7E0 | 7E8 | kwp\n[field]\n' + bad + '\n')
+        check(False, f'should fail: {bad!r}')
+    except diagdb.DbError:
+        pass
+
+# OBDb import (offline: a small signal set in OBDb's layout)
+import obdb_import
+SIG = {'commands': [
+    {'hdr': '7E0', 'rax': '7E8', 'cmd': {'21': '01'}, 'freq': 1, 'filter': {'from': 2012},
+     'signals': [{'id': 'RPM', 'name': 'Engine RPM', 'fmt': {'bix': 56, 'len': 16, 'blsb': True, 'div': 4, 'max': 16383.75, 'unit': 'rpm'}},
+                 {'id': 'DPF', 'name': 'Diesel particulate filter regeneration', 'fmt': {'bix': 8, 'len': 1, 'max': 1, 'unit': 'offon'}}]},
+    {'hdr': '7E0', 'rax': '7E8', 'cmd': {'21': '01'}, 'freq': 1, 'filter': {'to': 2011},
+     'signals': [{'id': 'OLD', 'name': 'Old RPM', 'fmt': {'bix': 0, 'len': 8, 'max': 255, 'unit': 'rpm'}}]},
+    {'hdr': '7D1', 'rax': '7D9', 'cmd': {'22': 'C101'}, 'freq': 1, 'dbgfilter': {'to': 2020, 'from': 2022},
+     'signals': [{'id': 'WS', 'name': 'Wheel speed #1', 'fmt': {'bix': 0, 'len': 8, 'max': 255, 'unit': 'kilometersPerHour'}}]},
+    {'hdr': '7E0', 'cmd': {'01': '0C'}, 'freq': 1, 'signals': [{'id': 'X', 'name': 'x', 'fmt': {'len': 8, 'max': 1}}]},
+]}
+check(obdb_import.year_applies({'to': 2017, 'from': 2028}, 2012) and not obdb_import.year_applies({'to': 2011}, 2012)
+      and obdb_import.year_applies({'years': [2012]}, 2012) and obdb_import.year_applies({'from': 2010, 'to': 2014}, 2012),
+      'OBDb year filter')
+bl = obdb_import.blocks(SIG, 2012)
+check([b.title() for b in bl] == ['7E0 21 01', '7D1 22 C1 01'] and not bl[0].unverified and bl[1].unverified,
+      'OBDb blocks for a year (service 01 left out, debug years = unverified)')
+check(obdb_import.skipped_by_profile(bl[0].signals[1], 'petrol') and
+      not obdb_import.skipped_by_profile(bl[0].signals[0], 'petrol'), 'engine profile')
+idb = diagdb.parse('[ecu]\nECM | 7E0 | 7E8 | kwp\n')
+rep = obdb_import.merge(idb, 'Hyundai-Test', 2012, bl, lambda b, s: not obdb_import.skipped_by_profile(s, 'petrol'))
+rpm = idb.fields_for(idb.ecu('ECM'), b'\x21\x01')
+check(len(rpm) == 1 and rpm[0].bit == 56 and rpm[0].flag('le') and rpm[0].scale == 0.25 and rpm[0].unit == 'rpm',
+      'OBDb signal -> field')
+check(idb.ecu_by_tx(0x7D1) is not None and idb.ecu_by_tx(0x7D1).name == 'ABS' and 'Wheel speed 1' in
+      [f.name for f in idb.fields] and any('new ECU ABS' in r for r in rep), 'new ECU, "#" removed from names')
+check(len(idb.sources) == 1 and 'CC BY-SA 4.0' in idb.sources[0], 'attribution')
+obdb_import.merge(idb, 'Hyundai-Test', 2012, bl, lambda b, s: True)
+check(len(idb.fields) == 3 and len(idb.sources) == 1, 'import again replaces the blocks and the source line')
+check(diagdb.parse(diagdb.dump(idb)) == idb, 'imported database round trip')
+
 print(f'{fails} FAILED' if fails else 'all diagdb tests passed')
 sys.exit(1 if fails else 0)

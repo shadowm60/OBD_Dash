@@ -234,6 +234,15 @@ cached image; values placed on a meter must sit inside a panel, like the tiles d
 - **Probe**: tries a range on the chosen ECU (KWP `21 01..FE`, `1A 80..9F`, UDS
   `22 0100..01FF`, `F180..F1FF`, `F400..F4FF`, OBD `09 00..0A`) and lists what answers;
   stops early when the service itself is not supported.
+- **Import from OBDb...**: choose the model (OBDb repo, e.g. `Hyundai-i20`; "Model list"
+  loads all), the model year and the engine type, Load: a tree of the model's KWP 21 / UDS 22
+  blocks for that year with their signals, preselected by the engine type (diesel / LPG /
+  turbo / GDI / dual-clutch / hybrid signals left out for "petrol, no turbo"). Import
+  selected -> `[field]` entries (bit position, length, byte order, sign, scale, unit;
+  `unverified` where OBDb has no confirmation for that year), new ECUs added by request
+  ID, the CC BY-SA 4.0 attribution as a `# source:` line. Same from the command line:
+  `python3 tools/obdb_import.py Hyundai-i20 2012 sd/db/diag/hyundai.txt --engine petrol`.
+  The console and Watch decode the fields of a block next to the bytes (`?` = unverified).
 - **Watch request**: repeats the request in the field (e.g. `21 01`) every 0.2-2 s and
   shows each data byte with min / max / number of changes (orange = changed now, blue =
   before) and the u16 of it and the next byte: rev the engine or let it warm up to find
@@ -309,11 +318,11 @@ to measure before printing: see `CAD/README.md`.
      3. If `21` is refused (NRC 22 / 7F / 11), try "KWP session" (`10 81`) first.
    - **OBDb** (github.com/OBDb, CC BY-SA 4.0) has candidate layouts for these blocks per
      model (`Hyundai-i20`: 7E0 `21 00..B3`, 7E1 `21 A0`, ABS / steering `21 01`), all
-     unverified for the 2012 i20 PB: the trace checks them. Plan: the PC tool imports a
-     model + year from OBDb into our database file (with attribution).
-   - **L2:** `[field]` section in the database (block request, byte offset, type, scale,
-     offset, unit, name), a Live data page polling the blocks back to back with a CSV
-     log, simulator answers built from the fields.
+     unverified for the 2012 i20 PB: the trace checks them. The PC tool imports a model +
+     year from OBDb into the database file as `[field]` entries (done, see "PC tool").
+   - **L2:** `[field]` section (done in the PC tool, simulator, importer; the dash skips it
+     for now), then the dash: parse the fields, a Live data page polling the chosen blocks
+     back to back with a CSV log.
    - **L3 (only if agreed):** UDS `2A` periodic / `2C` dynamic DIDs. Also check the CAN
      page for broadcast traffic on the OBD port and try an opendbc Hyundai DBC on the
      Dash page.

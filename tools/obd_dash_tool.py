@@ -15,7 +15,12 @@ is disconnected on the dash.
 Exploring an ECU: Probe tries a range of identifiers (e.g. KWP 21 01..FF) and
 lists the ones that answer; Watch repeats one request and shows each data byte
 with min / max and how often it changed, so the bytes behind a live value
-(rpm, temperature, ...) can be found.
+(rpm, temperature, ...) can be found; [field] entries of that block are decoded
+next to it.
+
+Import from OBDb: model (OBDb repo, e.g. Hyundai-i20) + model year + engine type
+-> the block definitions as [field] entries (tools/obdb_import.py, CC BY-SA 4.0,
+attribution kept in the file).
 """
 import json
 import os
@@ -28,6 +33,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diagdb  # noqa: E402
+import obdb_import  # noqa: E402
 
 SETTINGS = os.path.join(os.path.expanduser('~'), '.obd_dash_tool.json')
 
@@ -85,6 +91,14 @@ def byte_table(data):
     return rows
 
 
+def field_lines(db, ecu, request, data):
+    """[field] entries of this block, decoded (unverified ones marked '?')."""
+    if not db or ecu is None:
+        return []
+    return [f'    {"?" if f.flag("unverified") else " "} {f.bit // 8:02X}.{f.bit % 8} {f.name}: {diagdb.format_field(f, data)}'
+            for f in db.fields_for(ecu, request)]
+
+
 def describe(db, ecu, req, rsp):
     """Response bytes -> readable lines."""
     if rsp is None:
@@ -103,6 +117,7 @@ def describe(db, ecu, req, rsp):
             out.append(f'{did:04X} (not in the database), {len(data)} bytes, text "{txt}"')
             if len(data) > 4:
                 out += byte_table(data)
+            out += field_lines(db, ecu, bytes([0x22]) + rsp[1:3], data)
     elif rsp[0] == 0x5A and len(rsp) >= 2:
         local_id = rsp[1]
         d = db.kwp_id_for(ecu, local_id) if db else None
@@ -115,6 +130,7 @@ def describe(db, ecu, req, rsp):
     elif rsp[0] == 0x61 and len(rsp) >= 2:
         out.append(f'KWP local ID {rsp[1]:02X}: {len(rsp) - 2} data bytes')
         out += byte_table(rsp[2:])
+        out += field_lines(db, ecu, bytes([0x21, rsp[1]]), rsp[2:])
     elif rsp[0] == 0x49 and len(rsp) >= 2:
         data = rsp[2:]
         name = {0x02: 'VIN', 0x04: 'calibration ID', 0x06: 'CVN', 0x0A: 'ECU name'}.get(rsp[1], f'info type {rsp[1]:02X}')
@@ -217,7 +233,7 @@ class App(tk.Tk):
         bar = ttk.Frame(self)
         bar.pack(fill='x', padx=6, pady=4)
         for text, cmd in (('Open...', self.ask_open), ('Save', self.save), ('Save as...', self.save_as),
-                          ('Upload to dash', self.upload)):
+                          ('Upload to dash', self.upload), ('Import from OBDb...', self.import_obdb)):
             ttk.Button(bar, text=text, command=cmd).pack(side='left', padx=2)
         ttk.Label(bar, text='   Dash IP').pack(side='left')
         self.ip = tk.StringVar(value=self.cfg.get('ip', '192.168.1.50'))
@@ -234,6 +250,8 @@ class App(tk.Tk):
         self._table('dids', 'DIDs', ('ecu', 'did', 'name', 'type', 'scale', 'offset', 'unit', 'sim'))
         self._table('kwp_ids', 'KWP IDs', ('ecu', 'local ID', 'name', 'type', 'scale', 'offset', 'unit', 'sim'))
         self._table('dtcs', 'DTCs', ('ecu', 'code', 'text', 'status (sim)'))
+        self._table('fields', 'Fields', ('ecu', 'request', 'name', 'bit', 'bits', 'flags', 'scale', 'offset',
+                                         'unit', 'sim'))
         self._console()
 
         self.status = tk.StringVar(value='Open a database (e.g. sd/db/diag/generic.txt) or start a new one.')
@@ -312,6 +330,9 @@ class App(tk.Tk):
         if key == 'kwp_ids':
             return [(d.ecu, f'{d.local_id:02X}', d.name, d.type, f'{d.scale:g}', f'{d.offset:g}', d.unit, d.sim)
                     for d in self.db.kwp_ids]
+        if key == 'fields':
+            return [(f.ecu, f.request.hex(' ').upper(), f.name, f.bit, f.bits, f.flags, f'{f.scale:.10g}',
+                     f'{f.offset:.10g}', f.unit, f.sim) for f in self.db.fields]
         return [(d.ecu, diagdb.format_dtc_code(d.code), d.text, '' if d.status is None else f'{d.status:02X}')
                 for d in self.db.dtcs]
 
@@ -332,7 +353,7 @@ class App(tk.Tk):
         return int(s[0]) if s else None
 
     def _list(self, key):
-        return {'ecus': self.db.ecus, 'dids': self.db.dids, 'kwp_ids': self.db.kwp_ids, 'dtcs': self.db.dtcs}[key]
+        return _list_of(self.db, key)
 
     def edit(self, key, idx):
         lst = self._list(key)
@@ -354,6 +375,13 @@ class App(tk.Tk):
                       ('Name', e.name, None), ('Type', e.type, list(diagdb.TYPES)),
                       ('Scale', f'{e.scale:g}', None), ('Offset', f'{e.offset:g}', None),
                       ('Unit', e.unit, None), ('Sim value', e.sim, None)]
+        elif key == 'fields':
+            e = lst[idx] if idx is not None else diagdb.Field(ecus[1] if len(ecus) > 1 else '*', b'\x21\x01', '', 0, 8)
+            fields = [('ECU', e.ecu, ecus), ('Request (21 ll or 22 hh ll)', e.request.hex(' ').upper(), None),
+                      ('Name', e.name, None), ('First bit (byte offset x 8 + bit, 0 = MSB)', str(e.bit), None),
+                      ('Bits', str(e.bits), None), ('Flags (le, s, unverified)', e.flags, None),
+                      ('Scale', f'{e.scale:.10g}', None), ('Offset', f'{e.offset:.10g}', None),
+                      ('Unit', e.unit, None), ('Sim value', e.sim, None)]
         else:
             e = lst[idx] if idx is not None else diagdb.Dtc('*', 0x030100, '')
             fields = [('ECU', e.ecu, ecus), ('Code (P0301 / P0301-1C / 030100)', diagdb.format_dtc_code(e.code), None),
@@ -364,7 +392,7 @@ class App(tk.Tk):
             return
         try:
             line = ' | '.join(d.result)
-            section = {'ecus': 'ecu', 'dids': 'did', 'kwp_ids': 'kwp_id', 'dtcs': 'dtc'}[key]
+            section = {'ecus': 'ecu', 'dids': 'did', 'kwp_ids': 'kwp_id', 'dtcs': 'dtc', 'fields': 'field'}[key]
             # parse the entry the same way as the file, against the current ECUs
             pre = diagdb.dump(diagdb.Db(ecus=[x for x in self.db.ecus if key != 'ecus' or x is not e]))
             new = diagdb.parse(pre + f'[{section}]\n{line}\n')
@@ -378,7 +406,7 @@ class App(tk.Tk):
             old = lst[idx]
             lst[idx] = item
             if key == 'ecus' and old.name != item.name:        # rename references
-                for x in self.db.dids + self.db.kwp_ids + self.db.dtcs:
+                for x in self.db.dids + self.db.kwp_ids + self.db.dtcs + self.db.fields:
                     if x.ecu.lower() == old.name.lower():
                         x.ecu = item.name
         self.changed()
@@ -388,15 +416,24 @@ class App(tk.Tk):
         if idx is None:
             return
         lst = self._list(key)
+        sel = sorted(int(i) for i in self.tables[key].selection())
+        if key != 'ecus' and len(sel) > 1:          # several rows: one question, then all
+            if messagebox.askyesno('Delete', f'Delete the {len(sel)} selected entries?', parent=self):
+                for i in reversed(sel):
+                    del lst[i]
+                self.changed()
+            return
         if key == 'ecus':
             name = lst[idx].name
-            used = [x for x in self.db.dids + self.db.kwp_ids + self.db.dtcs if x.ecu.lower() == name.lower()]
-            if used and not messagebox.askyesno('Delete ECU', f'{len(used)} DID / KWP ID / DTC entries belong to {name}. '
+            used = [x for x in self.db.dids + self.db.kwp_ids + self.db.dtcs + self.db.fields
+                    if x.ecu.lower() == name.lower()]
+            if used and not messagebox.askyesno('Delete ECU', f'{len(used)} DID / KWP ID / DTC / field entries belong to {name}. '
                                                 'Delete them too?', parent=self):
                 return
             self.db.dids = [x for x in self.db.dids if x.ecu.lower() != name.lower()]
             self.db.kwp_ids = [x for x in self.db.kwp_ids if x.ecu.lower() != name.lower()]
             self.db.dtcs = [x for x in self.db.dtcs if x.ecu.lower() != name.lower()]
+            self.db.fields = [x for x in self.db.fields if x.ecu.lower() != name.lower()]
         del lst[idx]
         self.changed()
 
@@ -469,6 +506,9 @@ class App(tk.Tk):
             return
         self._save_cfg()
         self.status.set(f'uploaded {name} to the dash (db/diag/). On the dash: open the Diag page again to load it.')
+
+    def import_obdb(self):
+        ImportDialog(self)
 
     def check_dash(self):
         try:
@@ -743,14 +783,144 @@ class WatchWindow(tk.Toplevel):
             line = f' {i:02X}   {data[i]:02X}  {data[i]:3d}   {self.lo[i]:3d}  {self.hi[i]:3d}  {self.changes[i]:6d}   {u16}\n'
             tag = 'now' if now[i] else 'before' if self.changes[i] else ()
             self.text.insert('end', line, tag)
+        fl = field_lines(self.app.db, self.ecu, self.req[:data_header(self.req)], data) \
+            if self.req[0] in (0x21, 0x22) else []
+        if fl:
+            self.text.insert('end', '\nfields from the database (byte.bit, ? = unverified):\n')
+            for line in fl:
+                self.text.insert('end', line.strip() + '\n')
         self.text.yview_moveto(y[0])
         moving = sum(1 for c in self.changes if c)
         self.info.set(f'{self.count} answers, {self.missed} failed, {n} data bytes, {moving} changing'
                       f' (orange = changed now, blue = changed before)')
 
 
+class ImportDialog(tk.Toplevel):
+    """Import from OBDb: model repo + year + engine profile -> a tree of blocks and
+    signals (preselected by the profile) -> chosen ones become [field] entries."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+        self.title('Import from OBDb')
+        self.geometry('900x640')
+        top = ttk.Frame(self)
+        top.pack(fill='x', padx=6, pady=4)
+        ttk.Label(top, text='Model').pack(side='left')
+        self.model = ttk.Combobox(top, width=28)
+        self.model.set(app.cfg.get('obdb_model', 'Hyundai-i20'))
+        self.model.pack(side='left', padx=4)
+        ttk.Button(top, text='Model list', command=self.load_models).pack(side='left', padx=2)
+        ttk.Label(top, text='  Year').pack(side='left')
+        self.year = tk.StringVar(value=str(app.cfg.get('obdb_year', 2012)))
+        ttk.Spinbox(top, from_=1996, to=2035, width=6, textvariable=self.year).pack(side='left', padx=4)
+        ttk.Label(top, text='  Engine').pack(side='left')
+        self.profile = ttk.Combobox(top, width=34, state='readonly', values=list(obdb_import.PROFILES))
+        self.profile.set(app.cfg.get('obdb_profile', list(obdb_import.PROFILES)[0]))
+        self.profile.pack(side='left', padx=4)
+        ttk.Button(top, text='Load', command=self.load).pack(side='left', padx=6)
+        self.info = tk.StringVar(value='Choose the model (OBDb repo name, Make-Model), the model year and the '
+                                       'engine type, then Load.')
+        ttk.Label(self, textvariable=self.info, anchor='w', wraplength=880).pack(fill='x', padx=6)
+        tf = ttk.Frame(self)
+        tf.pack(fill='both', expand=True, padx=6, pady=4)
+        self.tree = ttk.Treeview(tf, columns=('bits', 'unit', 'note'), selectmode='extended')
+        self.tree.heading('#0', text='block / signal (selected = imported)')
+        for c, w in (('bits', 110), ('unit', 70), ('note', 160)):
+            self.tree.heading(c, text=c)
+            self.tree.column(c, width=w, stretch=False)
+        self.tree.column('#0', width=520)
+        sb = ttk.Scrollbar(tf, orient='vertical', command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.pack(side='left', fill='both', expand=True)
+        sb.pack(side='right', fill='y')
+        self.tree.bind('<<TreeviewSelect>>', lambda e: self._count())
+        bf = ttk.Frame(self)
+        bf.pack(fill='x', padx=6, pady=4)
+        ttk.Button(bf, text='Select all', command=lambda: self._select(lambda b, s: True)).pack(side='left', padx=2)
+        ttk.Button(bf, text='Select by engine', command=lambda: self._select(self._keep_profile)).pack(side='left', padx=2)
+        ttk.Button(bf, text='Select none', command=lambda: self._select(lambda b, s: False)).pack(side='left', padx=2)
+        self.count = tk.StringVar()
+        ttk.Label(bf, textvariable=self.count).pack(side='left', padx=12)
+        ttk.Button(bf, text='Import selected', command=self.do_import).pack(side='right', padx=2)
+        ttk.Label(self, text='OBDb data: CC BY-SA 4.0. The attribution goes into the file ("# source:"); '
+                             'a file with imported entries stays under CC BY-SA 4.0.',
+                  foreground='#666').pack(fill='x', padx=6, pady=2)
+        self.blocks = []
+        self.items = {}             # tree item id -> (block, signal)
+
+    def load_models(self):
+        try:
+            models = obdb_import.list_models()
+        except obdb_import.ObdbError as e:
+            messagebox.showerror('OBDb', str(e), parent=self)
+            return
+        self.model['values'] = models
+        typed = self.model.get().lower().split('-')[0]
+        match = [m for m in models if m.lower().startswith(typed)]
+        self.info.set(f'{len(models)} models in OBDb' + (f', {len(match)} starting with "{typed}": '
+                      + ', '.join(match[:40]) if typed and match else ''))
+
+    def _keep_profile(self, b, s):
+        return not obdb_import.skipped_by_profile(s, self.profile.get())
+
+    def load(self):
+        repo = self.model.get().strip()
+        try:
+            year = int(self.year.get())
+            self.blocks = obdb_import.blocks(obdb_import.fetch(repo), year)
+        except ValueError:
+            messagebox.showerror('OBDb', 'Year: a number, e.g. 2012', parent=self)
+            return
+        except obdb_import.ObdbError as e:
+            messagebox.showerror('OBDb', str(e), parent=self)
+            return
+        self.tree.delete(*self.tree.get_children())
+        self.items = {}
+        for b in self.blocks:
+            e = self.app.db.ecu_by_tx(b.tx)
+            name = e.name if e else obdb_import.ECU_NAMES.get(b.tx, f'ECU {b.tx:03X}') + ' (new)'
+            parent = self.tree.insert('', 'end', text=f'{b.title()}   {name}'
+                                      f'{"   unverified" if b.unverified else ""}', open=False,
+                                      values=(f'{len(b.signals)} signals', '', ''))
+            for s in b.signals:
+                iid = self.tree.insert(parent, 'end', text=s.name,
+                                       values=(f'{s.bit // 8:02X}.{s.bit % 8} / {s.bits}', s.unit, s.note))
+                self.items[iid] = (b, s)
+        unv = sum(b.unverified for b in self.blocks)
+        self.info.set(f'{repo} {year}: {len(self.blocks)} blocks (KWP 21 / UDS 22), {unv} unverified for this year. '
+                      f'Open a block to see its signals; Ctrl/Shift-click to change the selection.')
+        self.app.cfg.update(obdb_model=repo, obdb_year=year, obdb_profile=self.profile.get())
+        self._select(self._keep_profile)
+
+    def _select(self, keep):
+        self.tree.selection_set([iid for iid, (b, s) in self.items.items() if keep(b, s)])
+        self._count()
+
+    def _count(self):
+        n = sum(1 for i in self.tree.selection() if i in self.items)
+        self.count.set(f'{n} of {len(self.items)} signals selected')
+
+    def do_import(self):
+        chosen = {id(self.items[i][1]) for i in self.tree.selection() if i in self.items}
+        if not chosen:
+            messagebox.showinfo('Import', 'Nothing selected.', parent=self)
+            return
+        try:
+            report = obdb_import.merge(self.app.db, self.model.get().strip(), int(self.year.get()), self.blocks,
+                                       lambda b, s: id(s) in chosen)
+        except diagdb.DbError as e:
+            messagebox.showerror('Import', str(e), parent=self)
+            return
+        self.app.changed()
+        self.app._save_cfg()
+        messagebox.showinfo('Imported', '\n'.join(report) + '\n\nSave the database and upload it to the dash.',
+                            parent=self)
+        self.destroy()
+
+
 def _list_of(db, key):
-    return {'ecus': db.ecus, 'dids': db.dids, 'kwp_ids': db.kwp_ids, 'dtcs': db.dtcs}[key]
+    return {'ecus': db.ecus, 'dids': db.dids, 'kwp_ids': db.kwp_ids, 'dtcs': db.dtcs, 'fields': db.fields}[key]
 
 
 def main():

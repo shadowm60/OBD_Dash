@@ -8,7 +8,9 @@
 #define LINE_LEN  256
 #define MAX_COLS  9
 
-enum { SEC_NONE, SEC_ECU, SEC_DID, SEC_KWP_ID, SEC_DTC };
+/* SEC_FIELD: [field] block values (docs/diag_db.md), read by the PC tool; skipped
+ * here until the dash's Live data page uses them (not counted as bad lines). */
+enum { SEC_NONE, SEC_ECU, SEC_DID, SEC_KWP_ID, SEC_DTC, SEC_FIELD };
 
 static char *trim(char *s)
 {
@@ -142,7 +144,7 @@ static void bad(diagdb_t *db, int lineno, const char *what)
 bool diagdb_parse(diagdb_t *db, FILE *f)
 {
     db->necu = db->ndid = db->nkwp_id = db->ndtc = 0;
-    db->skipped = 0;
+    db->skipped = db->nfield_skipped = 0;
     db->error[0] = '\0';
     char *line = malloc(LINE_LEN);
     if (line == NULL) return false;
@@ -165,6 +167,7 @@ bool diagdb_parse(diagdb_t *db, FILE *f)
             else if (strcasecmp(p, "[did]") == 0) sec = SEC_DID;
             else if (strcasecmp(p, "[kwp_id]") == 0) sec = SEC_KWP_ID;
             else if (strcasecmp(p, "[dtc]") == 0) sec = SEC_DTC;
+            else if (strcasecmp(p, "[field]") == 0) sec = SEC_FIELD;
             else { sec = SEC_NONE; bad(db, lineno, "unknown section"); }
             continue;
         }
@@ -264,6 +267,8 @@ bool diagdb_parse(diagdb_t *db, FILE *f)
             d->ecu = (int16_t)ecu;
             d->code = code;
             copy(d->text, sizeof(d->text), col[2]);
+        } else if (sec == SEC_FIELD) {
+            db->nfield_skipped++;
         } else {
             bad(db, lineno, "entry before the first [section]");
         }

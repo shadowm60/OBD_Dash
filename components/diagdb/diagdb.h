@@ -67,6 +67,7 @@ typedef struct {
     uint16_t      necu, ndid, nkwp_id, ndtc;
     char          error[80];        /* first problem: "line 12: ..." ("" = none) */
     uint32_t      skipped;          /* lines not understood (the first one in error) */
+    uint32_t      nfield_skipped;   /* [field] lines (not used on the dash yet) */
 } diagdb_t;
 
 /* Parse a whole file. Returns false on a read error or if nothing usable was

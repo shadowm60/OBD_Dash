@@ -9,6 +9,8 @@ into tables the Diag page uses to scan candidate ECU addresses, read UDS DIDs
 (Service 22) or KWP local identifiers (Service 1A), configure the KWP DTC request,
 decode them, and name DTCs.
 The columns marked *sim* in the spec (for a bench simulator) are skipped by this parser.
+`[field]` lines (block values, e.g. imported from OBDb) are recognised but not parsed yet:
+they are counted in `nfield_skipped`, not in `skipped` (the dash's Live data page will use them).
 
 `tools/diagdb.py` is the reference implementation of the same format and also
 powers the bench simulator and the PC tool's console.

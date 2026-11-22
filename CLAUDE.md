@@ -439,14 +439,29 @@ Hyundai/Kia (Kefico/Bosch) ECUs return packed live blocks: KWP `21 01` / `21 02`
   blocks); tests/ only for 2015+. So for the 2012 PB the layouts are unverified
   candidates: the owner's trace checks them. Open: whether bix counts from the 61 byte
   or after `61 01` (RPM = bix 56 len 16 blsb in 21 01 decides it).
+- Owner's engine: **1.2 petrol Kappa** (MPI, no turbo): import profile "petrol (no turbo,
+  no direct injection)". hyundai.txt still has ECM as `uds`: suggest `kwp` (the real ECU
+  answers KWP only; also needed for the simulator to answer 21).
+- **L2a done (2026-11-22), PC side tested on the PC, not on the car:** `[field]` section
+  (ecu | request 21 ll / 22 hh ll | name | bit | bits | flags le s unverified | scale |
+  offset | unit | sim) in diagdb.py (parse / dump / field_value / simulator answers 21 and
+  22 from fields), `# source:` lines kept on save (attribution). `tools/obdb_import.py`
+  (CLI + PC tool "Import from OBDb...": model list cached in ~/.obd_dash_obdb.json, year
+  filter / dbgfilter -> unverified, engine profiles by signal name, merge replaces the same
+  ECU + block). bix base verified against OBDb's recorded 2021 i20 answers: 1699 / 1805
+  values match counting after the echo (the rest: OBDb rounding / max clamp). PC console
+  + Watch print the fields of a block. C diagdb: `[field]` counted in nfield_skipped
+  (not parsed yet). Import of Hyundai-i20 2012 petrol: 332 fields, all unverified, 95
+  blocks (ECM 52 incl. 22 E0xx blocks of the newer i20: probably not answered by the
+  2012 KWP ECU).
 - Plan (agreed direction 2026-11-22): `[field]` modelled on OBDb fmt (bit index, bit
   length, byte order, sign, mul/div/add); PC tool "Import from OBDb" (model + year ->
   our db file with attribution header, `dbg` entries marked unverified); no lookup on
   the dash (HTTPS + JSON + 100-400 KB per model, no Wi-Fi in the car). VIN (09 02) only
   gives make (WMI) + year (char 10), the model is chosen by hand.
-- L2: `[field]` section (ecu | request | byte offset | type | scale | offset | unit |
-  name; offset = data byte after the echoed ID, as in the byte table) + a Live data page
-  polling blocks back to back, CSV log; simulator answers 21 from the fields.
+- L2b (next, after the trace): dash parses `[field]` (PSRAM table), Live data page:
+  choose fields (or blocks) of an ECU, poll the needed blocks back to back, table of
+  values (unverified marked), CSV log like par_; Read data shows the fields of a block.
 - L3 (only if the owner agrees): UDS 2A periodic / 2C dynamic DIDs (2C writes a RAM
   definition: beyond the read-only list). Also try an opendbc Hyundai DBC on the Dash page
   if the OBD port shows broadcast traffic.

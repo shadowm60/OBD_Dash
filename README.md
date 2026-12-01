@@ -5,6 +5,27 @@ Based on Waveshare ESP32-S3-Touch-LCD-5
     > https://www.waveshare.com/esp32-s3-touch-lcd-5.htm
     > https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-5
 
+## Boards
+
+The firmware builds for two Waveshare boards (menuconfig > BSW Configuration > Board).
+Both have the same 800x480 RGB panel, GT911 touch, CH422G expander and SD card, so the
+UI is the same.
+
+| | ESP32-S3-Touch-LCD-5 (default) | ESP32-S3-Touch-LCD-7 |
+|---|---|---|
+| Build | `tools/build.sh lcd5` (= `build/`, as before) | `tools/build.sh lcd7` (`build-lcd7/`, `sdkconfig.defaults.lcd7`) |
+| CAN TX / RX | GPIO15 / 16 | GPIO20 / 19, shared with native USB: CH422G EXIO5 switches them to CAN at boot |
+| Console, flashing | native USB (USB serial/JTAG) | **UART USB-C port** (CH343, UART0): the native USB port disconnects at boot |
+| IO page DI0/DI1, DO0/DO1 | yes | no (shown as "-") |
+| RTC (PCF85063) | yes | no: the clock comes from SNTP over Wi-Fi only |
+
+```sh
+tools/build.sh lcd7 -p /dev/ttyACM0 flash monitor     # 7 inch, via the UART port
+```
+
+To flash the 7 inch board over the native USB port anyway: power it up with BOOT held
+(the CH422G only forgets the CAN switch at a power cycle).
+
 ## Architecture
 
 Dependencies only point downwards. Only the LVGL task touches LVGL; the bus

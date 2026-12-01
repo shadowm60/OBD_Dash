@@ -73,6 +73,9 @@ static void i2c_scan(void)
 
 static void read_di(void)
 {
+#if !BOARD_HAS_DIO
+    return;                                 /* 7 inch board: no DI (see i2c_io.h) */
+#endif
     uint8_t lv;
     bool ok = ch422g_read_io(&lv) == ESP_OK;
     bool now[2] = { !(lv & DI0_BIT), !(lv & DI1_BIT) };     /* low = optocoupler conducts */

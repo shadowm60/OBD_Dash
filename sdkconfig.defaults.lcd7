@@ -1,0 +1,14 @@
+# Waveshare ESP32-S3-Touch-LCD-7: overrides on top of sdkconfig.defaults.
+# Build: tools/build.sh lcd7 [idf.py actions], e.g. tools/build.sh lcd7 flash monitor
+CONFIG_OBD_BOARD_LCD7=y
+
+# CAN TX/RX on GPIO20/19: the native USB pins, switched to the CAN transceiver by
+# CH422G EXIO5 at boot. The native USB port is gone after that.
+CONFIG_CAN_TX=20
+CONFIG_CAN_RX=19
+
+# Console on UART0 = the board's UART USB-C port (CH343): flash and monitor there.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+
+# The 7 inch boards come with 8 or 16 MB flash; the 4 MB app partition fits both.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y

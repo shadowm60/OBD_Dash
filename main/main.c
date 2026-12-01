@@ -54,7 +54,9 @@ static void log_heap(const char *step)
 /* SNTP set the clock: keep it in the RTC for the next power-up without Wi-Fi. */
 static void on_time_synced(void)
 {
+#if BOARD_HAS_RTC
     rtc_pcf85063_from_system();
+#endif
 }
 
 /* Restore the user's PID selection before the UI or comsm can use it. */
@@ -74,9 +76,12 @@ void app_main(void)
     setenv("TZ", CONFIG_APP_TZ, 1);
     tzset();
     i2c_io_init();
+    ESP_LOGI(TAG, "board: " BOARD_NAME);
+#if BOARD_HAS_RTC
     if (rtc_pcf85063_init() == ESP_OK) {
         rtc_pcf85063_to_system();           /* real timestamps without Wi-Fi */
     }
+#endif
     log_heap("board");
 
     lvgl_port_set_ui_hooks(hmi_init, hmi_tick);
@@ -91,6 +96,12 @@ void app_main(void)
     static const uint32_t BITRATES[] = { 125000, 250000, 500000, 1000000 };    /* = CAN page list */
     app_settings_t boot_cfg;
     settings_get(&boot_cfg);
+#if CONFIG_OBD_BOARD_LCD7
+    /* GPIO19/20 = native USB until EXIO5 switches them to the CAN transceiver */
+    ESP_LOGW(TAG, "7 inch board: GPIO19/20 -> CAN, the native USB port disconnects now "
+             "(console / flashing: the UART USB-C port)");
+    ESP_ERROR_CHECK(board_select_can(true));
+#endif
     can_if_config_t can_cfg = CAN_IF_CONFIG_OBD_DEFAULT();
     can_cfg.bitrate = BITRATES[boot_cfg.can_bitrate_idx < 4 ? boot_cfg.can_bitrate_idx : 2];
     ESP_ERROR_CHECK(can_if_init(&can_cfg));

@@ -24,7 +24,19 @@ ninja -C build                      # normal build
 idf.py -B build reconfigure         # after Kconfig / sdkconfig.defaults changes
 idf.py -B build flash monitor       # owner usually flashes himself
 tools/eez-build.sh                  # regenerate components/hmi/src/ui/ from the EEZ project
+tools/build.sh lcd7 [flash monitor] # 7 inch board: build-lcd7/, sdkconfig.defaults.lcd7
 ```
+
+- **Two boards (2026-12-01):** Kconfig choice "Board" (`CONFIG_OBD_BOARD_LCD5` default,
+  `CONFIG_OBD_BOARD_LCD7`). `tools/build.sh lcd5|lcd7` keeps a build folder and sdkconfig
+  per board (lcd7: `-D SDKCONFIG=build-lcd7/sdkconfig`). 7 inch (Waveshare V1.2, N16R8, the
+  board Esp32_monitor / FP_Dash run on): CAN 20/19 = native USB pins, switched by EXIO5
+  in app_main before can_if_init -> USB disconnects ~1-2 s after boot; console UART0
+  (CH343 USB-C). No DI/DO (`BOARD_HAS_DIO`), no RTC (`BOARD_HAS_RTC`). Every 5" change
+  must keep building for lcd7 too (`tools/build.sh lcd7`).
+  First flash on the 7" (2026-12-01, native USB): flashed + verified, USB dropped ~1-2 s
+  after reset (= reached the CAN switch); display / touch / CAN / SD not confirmed yet.
+  Ideas: FP_Dash / Esp32_monitor avoid-tear mode 4 (faster), GPIO6 ADC on the 7" IO page.
 
 - **ninja warning:** the VS Code ninja is a different version. A "build log version"
   warning just means a full rebuild.

@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #include "bridge.h"
 #include "io_svc.h"
+#include "i2c_io.h"         /* BOARD_HAS_DIO, BOARD_NAME */
 
 static uivar_t v_di0 = UIVAR("io_di0_text");
 static uivar_t v_di1 = UIVAR("io_di1_text");
@@ -19,7 +20,7 @@ static uivar_t v_do1 = UIVAR("io_do1_text");
 static uivar_t v_chip = UIVAR("io_chip_text");
 static uivar_t v_i2c = UIVAR("i2c_text");
 
-static void ago(char *buf, size_t len, uint32_t at_s)
+__attribute__((unused)) static void ago(char *buf, size_t len, uint32_t at_s)
 {
     if (at_s == 0) {
         snprintf(buf, len, "-");
@@ -38,6 +39,13 @@ void view_io_update(bool visible)
     }
     io_svc_status_t st;
     io_svc_get_status(&st);
+#if !BOARD_HAS_DIO
+    uv_str(&v_di0, "DI0:  -");
+    uv_str(&v_di1, "DI1:  -");
+    uv_str(&v_info, "No isolated inputs / outputs on the " BOARD_NAME ".");
+    uv_str(&v_do0, "DO0:  -");
+    uv_str(&v_do1, "DO1:  -");
+#else
     if (st.di_ok) {
         uv_strf(&v_di0, "DI0:  %s", st.di[0] ? LV_SYMBOL_OK " ACTIVE" : "off");
         uv_strf(&v_di1, "DI1:  %s", st.di[1] ? LV_SYMBOL_OK " ACTIVE" : "off");
@@ -53,6 +61,7 @@ void view_io_update(bool visible)
             st.di_changes[0], a0, st.di_changes[1], a1);
     uv_strf(&v_do0, "DO0:  %s", st.do_on[0] ? "ON  (tap: off)" : "off  (tap: on)");
     uv_strf(&v_do1, "DO1:  %s", st.do_on[1] ? "ON  (tap: off)" : "off  (tap: on)");
+#endif
     if (st.temp_ok) {
         uv_strf(&v_chip, "Chip temperature:  %.1f C", st.chip_temp_c);
     } else {

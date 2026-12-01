@@ -1,5 +1,6 @@
 #build folder - do not store
 build/*
+build-lcd7/*
 #managed components by idf_components.yml - do not store
 managed_components/*
 #EEZ Studio build marker

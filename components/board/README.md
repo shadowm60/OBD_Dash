@@ -1,6 +1,8 @@
 # board
 
-Hardware drivers for the Waveshare ESP32-S3-Touch-LCD-5.
+Hardware drivers for the Waveshare ESP32-S3-Touch-LCD-5 and -7 (Kconfig "Board":
+`CONFIG_OBD_BOARD_LCD5` / `CONFIG_OBD_BOARD_LCD7`; `BOARD_NAME`, `BOARD_HAS_DIO`,
+`BOARD_HAS_RTC` in [i2c_io.h](i2c_io.h)).
 
 ## What it does
 
@@ -60,6 +62,14 @@ ch422g_write_pin(pin, level);          /* SD CS, LCD reset, backlight, DO0/DO1 *
 ```
 
 ## Gotchas
+
+- **7 inch board:** CAN TX/RX = GPIO20/19 = the native USB pins. `board_select_can(true)`
+  (CH422G EXIO5 high) runs in `app_main` before `can_if_init`; the native USB port is gone
+  from then on (console on UART0). The CH422G keeps EXIO5 across an ESP reset, only a
+  power cycle brings USB back. EXIO6 is the LCD supply enable and IO0 / IO7 / OC0-3 are
+  not connected: `ch422g_read_io()` / `ch422g_write_oc()` return `ESP_ERR_NOT_SUPPORTED`
+  there (an input read would float EXIO5 and EXIO6). No RTC on the 7 inch board.
+  `board_select_can()` is a no-op on the 5 inch board.
 
 - **The SD card's CS is a CH422G pin held low.** Reading the CH422G inputs
   (`io_svc` DI0/DI1) momentarily releases all its pins including CS, so the

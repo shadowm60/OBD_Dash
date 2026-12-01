@@ -129,6 +129,11 @@ i2c_master_bus_handle_t board_i2c_bus(void)
  * fights the optocouplers that pull them low. */
 esp_err_t ch422g_read_io(uint8_t *levels)
 {
+#if !BOARD_HAS_DIO
+    /* 7 inch: switching IO_OE off would float EXIO5 (USB / CAN) and EXIO6 (LCD VDD) */
+    (void)levels;
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
     if (s_lock == NULL || s_dev_input == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -147,6 +152,10 @@ esp_err_t ch422g_read_io(uint8_t *levels)
 
 esp_err_t ch422g_write_oc(uint8_t bits)
 {
+#if !BOARD_HAS_DIO
+    (void)bits;
+    return ESP_ERR_NOT_SUPPORTED;               /* OC0-3 not connected on the 7 inch board */
+#endif
     if (s_lock == NULL || s_dev_oc == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -234,4 +243,13 @@ void sdcard_cs_high() {
 
     // Control CH422G to pull down the CS pin of the SD
     ch422g_write_pin(0x04, 0x01); // set EXIO4 low - SDCS
+}
+esp_err_t board_select_can(bool can)
+{
+#if CONFIG_OBD_BOARD_LCD7
+    return ch422g_write_pin(0x05, can ? 0x01 : 0x00);   /* EXIO5: high = CAN, low = USB */
+#else
+    (void)can;
+    return ESP_OK;                                       /* 5 inch: CAN has its own pins */
+#endif
 }

@@ -5,6 +5,7 @@
 #include "esp_err.h"
 #include "driver/gpio.h"
 #include "hal/i2c_types.h"
+#include "sdkconfig.h"
 #include "driver/i2c_master.h"
 
 #define I2C_MASTER_SCL_IO           CONFIG_I2C_MASTER_SCL //9       /*!< GPIO number used for I2C master clock */
@@ -32,11 +33,29 @@ esp_err_t ch422g_read_pin(uint8_t pin, uint8_t *level);
 
 /* Pin levels of IO0..7 (bit n = EXIOn), see i2c_io.c for how. On this board:
  * bit 0 = DI0, bit 5 = DI1 (low = input active, the optocoupler conducts). */
-esp_err_t ch422g_read_io(uint8_t *levels);
+esp_err_t ch422g_read_io(uint8_t *levels);   /* ESP_ERR_NOT_SUPPORTED on the 7 inch board */
 
 /* OC0..3 output register (bit n = OCn, 1 = high). On this board OC0 / OC1
  * drive DO0 / DO1 through optocouplers: low = output on. */
-esp_err_t ch422g_write_oc(uint8_t bits);
+esp_err_t ch422g_write_oc(uint8_t bits);     /* ESP_ERR_NOT_SUPPORTED on the 7 inch board */
+
+/* Board features (Kconfig "Board"). The 7 inch board has no DI/DO (IO0, IO7,
+ * OC0-3 not connected), no RTC, and its EXIO5 is the USB / CAN switch. */
+#if CONFIG_OBD_BOARD_LCD7
+#define BOARD_NAME      "ESP32-S3-Touch-LCD-7"
+#define BOARD_HAS_DIO   0
+#define BOARD_HAS_RTC   0
+#else
+#define BOARD_NAME      "ESP32-S3-Touch-LCD-5"
+#define BOARD_HAS_DIO   1
+#define BOARD_HAS_RTC   1
+#endif
+
+/* 7 inch board: GPIO19/20 go to native USB (false) or to the CAN transceiver
+ * (true), via CH422G EXIO5. Call with true before starting TWAI; the native USB
+ * port stops working until it is switched back or the board is power cycled.
+ * No-op (ESP_OK) on the 5 inch board. */
+esp_err_t board_select_can(bool can);
 
 
 void i2c_io_init(void);

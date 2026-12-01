@@ -1,5 +1,25 @@
 menu "BSW Configuration"
 
+    choice OBD_BOARD
+        prompt "Board"
+        default OBD_BOARD_LCD5
+        help
+            Which Waveshare board the firmware is built for. Both have the same
+            800x480 panel, GT911 touch, CH422G and SD card; they differ in the
+            CAN pins, the console and the extra IO. Build the 7 inch variant with
+            tools/build.sh lcd7 (sdkconfig.defaults.lcd7).
+
+        config OBD_BOARD_LCD5
+            bool "ESP32-S3-Touch-LCD-5 (CAN GPIO15/16, DI/DO, RTC)"
+        config OBD_BOARD_LCD7
+            bool "ESP32-S3-Touch-LCD-7 (CAN GPIO20/19 shared with native USB)"
+            help
+                CAN TX/RX are GPIO20/19, the native USB pins: CH422G EXIO5 switches
+                them to the CAN transceiver at boot, after that the native USB-C
+                port is gone. Flash and monitor through the UART USB-C port (CH343,
+                console = UART0). No DI/DO, no RTC on this board.
+    endchoice
+
     menu "Display"
         config BSW_LCD_RGB_BOUNCE_BUFFER_HEIGHT
             int "RGB Bounce buffer height"
@@ -186,6 +206,7 @@ menu "BSW Configuration"
         config CAN_TX
             int "CAN_TX GPIO Num"
             range ENV_GPIO_RANGE_MIN ENV_GPIO_OUT_RANGE_MAX
+            default 20 if OBD_BOARD_LCD7
             default 15 if IDF_TARGET_ESP32 || IDF_TARGET_ESP32S2 || IDF_TARGET_ESP32S3
             default 2
             help
@@ -194,6 +215,7 @@ menu "BSW Configuration"
         config CAN_RX
             int "CAN_RX GPIO Num"
             range ENV_GPIO_RANGE_MIN ENV_GPIO_OUT_RANGE_MAX
+            default 19 if OBD_BOARD_LCD7
             default 16 if IDF_TARGET_ESP32 || IDF_TARGET_ESP32S2 || IDF_TARGET_ESP32S3
             default 1
             help

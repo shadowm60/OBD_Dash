@@ -478,6 +478,13 @@ Hyundai/Kia (Kefico/Bosch) ECUs return packed live blocks: KWP `21 01` / `21 02`
   definition: beyond the read-only list). Also try an opendbc Hyundai DBC on the Dash page
   if the OBD port shows broadcast traffic.
 
+**F. Android tablet app (2026-12-30, `android/`, owner: Lenovo Tab M10 FHD, Android 10)**:
+same functions over an ELM327 (BLE + Classic SPP). Kotlin + Compose, AGP 9.5.3 / Gradle 9.6 /
+Kotlin 2.2.10 (as the owner's HelloCounter), minSdk 29, JAVA_HOME=/opt/android-studio/jbr.
+Step 1 built + emulator-tested (AVD Medium_Phone_API_37.0, headless, simulated adapter):
+Adapter page scan / connect / set-up / console. Real adapter + tablet not tried yet. Next: step 2
+OBD live data (PIDs + gauges), then DTCs, Diag (owner's order). Steps table in android/README.md.
+
 **E. Hardware extension (2026-12-30, research only, docs/hw_extension.md)**: no free GPIO on
 a connector except GPIO6 on the 7" (J8); RS485 (5" 43/44, 7" 15/16) is the proposed link to an
 STM32G0B1 / G474 co-processor with 2-3 FDCAN + L9637D K-line on an OBD J1962 connector. ESP32-S3

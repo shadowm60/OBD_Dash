@@ -77,6 +77,22 @@ class Dtcs(context: Context, private val link: Link) {
         link.say("DTC: ${list.joinToString { "${it.code} ${it.kinds.joinToString("/") { k -> k.title }}" }.ifEmpty { "none" }}")
     }
 
+    /** Text for dtc_obd_<date>.txt (Logs page). */
+    fun report(adapter: String): String {
+        val st = _state.value
+        val b = StringBuilder("OBD Dash tablet - OBD trouble codes (Service 03 / 07 / 0A)\n")
+        b.append("Date: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date(st.readAt))}\n")
+        b.append("Adapter: $adapter\n")
+        b.append("MIL: ${when (st.mil) { true -> "on"; false -> "off"; null -> "not read" }}, ${st.milCount ?: "?"} stored code(s) reported\n\n")
+        if (st.codes.isEmpty()) b.append("No trouble codes.\n")
+        for (d in st.codes) b.append("%-6s %-26s %-13s %s\n".format(d.code, d.kinds.joinToString(", ") { it.title }, d.ecu, d.text))
+        if (st.freezeDtc != null) {
+            b.append("\nFreeze frame of ${st.freezeDtc}:\n")
+            for (v in st.freeze) b.append("  %-24s %s %s\n".format(v.name, v.value, v.unit))
+        }
+        return b.toString()
+    }
+
     /** Service 04: clears codes, freeze frame and readiness in every emission ECU. */
     fun clear() = job("clearing") {
         val r = ask("04", 10_000)

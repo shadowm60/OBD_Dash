@@ -77,7 +77,7 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
                 if (!r.ok && c != "ATCSM0") throw IOException("$c refused: ${r.text}")
             }
             lineBuf.setLength(0)
-            monitorSink = { l -> parseMonitorLine(l)?.let { (id, d) -> onFrame(id, d) } ?: onEvent(l) }
+            monitorSink = { l -> parseMonitorLine(l)?.let { (id, d) -> tap?.invoke(false, id, d); onFrame(id, d) } ?: onEvent(l) }
             try {
                 while (true) {
                     while (prompts.tryReceive().isSuccess) { }
@@ -113,6 +113,18 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
         raw(cmd, timeoutMs)
     } }
 
+    /** Raw log hook: (sent, CAN ID, bytes as on the bus incl. PCI), like the dash's can_if_inject_monitor. */
+    @Volatile var tap: ((Boolean, Int, ByteArray) -> Unit)? = null
+
+    private fun tapAnswer(lines: List<String>) {
+        val t = tap ?: return
+        for (l0 in lines) {
+            val l = l0.replace(" ", "")
+            if (l.length < 5 || l.length % 2 == 0 || !l.all { it.uppercaseChar() in "0123456789ABCDEF" }) continue
+            t(false, l.substring(0, 3).toInt(16), ByteArray((l.length - 3) / 2) { l.substring(3 + 2 * it, 5 + 2 * it).toInt(16).toByte() })
+        }
+    }
+
     // CAN IDs the adapter uses now (-1 = unknown, rx 0 = automatic: any 7E8..7EF)
     private var curTx = -1
     private var curRx = -1
@@ -133,7 +145,12 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
             if (!r.ok) { curRx = -1; throw IOException("ATCRA refused: ${r.text}") }
             curRx = rx
         }
-        raw(hex, timeoutMs)
+        tap?.let { t ->
+            val h = hex.replace(" ", "").let { if (it.length % 2 == 1) it.dropLast(1) else it }     // drop a response count digit
+            if (h.isNotEmpty() && h.length <= 14) t(true, tx, byteArrayOf((h.length / 2).toByte()) +
+                ByteArray(h.length / 2) { h.substring(2 * it, 2 * it + 2).toInt(16).toByte() })
+        }
+        raw(hex, timeoutMs).also { tapAnswer(it.lines) }
     } }
 
     private suspend fun raw(cmd: String, timeoutMs: Long): ElmReply {

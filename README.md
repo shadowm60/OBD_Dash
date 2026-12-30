@@ -328,8 +328,8 @@ to measure before printing: see `CAD/README.md`.
 8. Android tablet app (`android/`, Kotlin + Compose, ELM327 over BLE / Bluetooth Classic):
    step 1 (adapter scan / connect / console) and step 2 (OBD live data, gauges) work on the tablet;
    step 3 (DTCs, freeze frame) and step 4 (Diag: scan, identification, DTCs, Read data with
-   `[field]` values) and step 5 (Dash tiles from a DBC over the adapter's monitor mode) built,
-   simulator-tested; see [android/README.md](android/README.md).
+   `[field]` values), step 5 (Dash tiles from a DBC over the adapter's monitor mode) and step 6
+   (logs, reports, share) built, simulator-tested; see [android/README.md](android/README.md).
 7. Hardware extension (research only): free pins of both boards, and an OBD-connector board with
    two CAN FD channels + K-line behind an STM32 co-processor, linked over RS485:
    [docs/hw_extension.md](docs/hw_extension.md).

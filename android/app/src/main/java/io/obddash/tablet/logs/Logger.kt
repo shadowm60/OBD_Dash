@@ -1,0 +1,210 @@
+package io.obddash.tablet.logs
+
+import android.content.Context
+import io.obddash.tablet.Link
+import io.obddash.tablet.LinkState
+import io.obddash.tablet.obd.Obd
+import io.obddash.tablet.obd.Pids
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.BufferedWriter
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class LogFile(val name: String, val size: Long, val modified: Long, val open: Boolean)
+
+data class LogState(
+    val logParams: Boolean = false,
+    val logCan: Boolean = false,
+    val parFile: String = "",
+    val parRows: Int = 0,
+    val canFile: String = "",
+    val canFrames: Long = 0,
+    val evtFile: String = "",
+    val files: List<LogFile> = emptyList(),
+    val message: String = "",
+)
+
+/**
+ * Log files like the dash's datalog, in the app's folder on the tablet storage
+ * (Android/data/io.obddash.tablet/files/logs, also reachable over USB):
+ * par_<date>.csv  OBD values every 200 ms while OBD runs (new file per start / selection change),
+ * can_<date>.log  candump format, every frame the adapter sent / reported (requests, answers, monitor),
+ * evt_<date>.txt  what the app did (status / console lines), with the raw log,
+ * dtc_*.txt       reports saved from the DTC and Diag pages.
+ * Times: Unix seconds (the tablet's clock), as the dash once its clock is set.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class Logger(context: Context, private val link: Link, private val obd: Obd) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val io = Dispatchers.IO.limitedParallelism(1)          // one writer thread, keeps order
+    private val prefs = context.getSharedPreferences("logs", Context.MODE_PRIVATE)
+    val dir: File = File(context.getExternalFilesDir(null) ?: context.filesDir, "logs").apply { mkdirs() }
+    private val _st = MutableStateFlow(LogState(logParams = prefs.getBoolean("par", false), logCan = prefs.getBoolean("can", false)))
+    val state: StateFlow<LogState> = _st.asStateFlow()
+
+    private var par: BufferedWriter? = null
+    private var parCols: List<Int> = emptyList()
+    private var parJob: Job? = null
+    private var can: BufferedWriter? = null
+    private var evt: BufferedWriter? = null
+
+    /** Write on the writer thread; a file closed meanwhile is ignored. */
+    private fun put(w: BufferedWriter, text: String) {
+        scope.launch(io) { try { w.write(text) } catch (_: java.io.IOException) {} }
+    }
+
+    private fun stamp() = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
+    private fun unix(t: Long) = "%d.%06d".format(t / 1000, (t % 1000) * 1000)
+
+    init {
+        link.onSay = { line -> evt?.let { w -> val t = System.currentTimeMillis(); put(w, "(${unix(t)}) $line\n") } }
+        link.frameTap = { sent, id, d ->
+            can?.let { w ->
+                val t = System.currentTimeMillis()
+                val line = "(${unix(t)}) can0 %03X#%s\n".format(id, d.joinToString("") { "%02X".format(it) })
+                put(w, line)
+                _st.update { it.copy(canFrames = it.canFrames + 1) }
+            }
+            Unit
+        }
+        if (_st.value.logCan) openCan()
+        // parameter log follows OBD: open on start, close on stop
+        scope.launch { obd.running.collect { run -> if (run && _st.value.logParams) openPar() else if (!run) closePar() } }
+        // flush every 2 s (the dash syncs every 2 s)
+        scope.launch { while (isActive) { delay(2000); val ws = listOfNotNull(par, can, evt); scope.launch(io) { for (w in ws) try { w.flush() } catch (_: java.io.IOException) {} } } }
+        refresh()
+    }
+
+    fun setLogParams(on: Boolean) {
+        prefs.edit().putBoolean("par", on).apply()
+        _st.update { it.copy(logParams = on) }
+        if (on && obd.running.value) openPar() else if (!on) closePar()
+    }
+
+    fun setLogCan(on: Boolean) {
+        prefs.edit().putBoolean("can", on).apply()
+        _st.update { it.copy(logCan = on) }
+        if (on) openCan() else closeCan()
+    }
+
+    // ------------------------------------------------------------------ par_
+
+    private fun openPar() {
+        closePar()
+        val cols = Pids.all.filter { it.pid in obd.selected.value && (obd.status.value.supported.isEmpty() || it.pid in obd.status.value.supported) }
+        val name = "par_${stamp()}.csv"
+        val w = File(dir, name).bufferedWriter()
+        par = w; parCols = cols.map { it.pid }
+        val head = "time_s,local_time" + cols.joinToString("") { p -> if (p.unit.isNotEmpty()) ",${p.name} [${p.unit}]" else ",${p.name}" } + "\n"
+        put(w, head)
+        _st.update { it.copy(parFile = name, parRows = 0) }
+        link.say("Log: $name")
+        val clock = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT)
+        parJob = scope.launch {
+            var sel = obd.selected.value; var sup = obd.status.value.supported
+            while (isActive) {
+                delay(200)
+                // a new file when the selection (or what the car supports) changes, as on the dash
+                if (obd.selected.value != sel || obd.status.value.supported != sup) {
+                    sel = obd.selected.value; sup = obd.status.value.supported
+                    val now = Pids.all.filter { it.pid in sel && (sup.isEmpty() || it.pid in sup) }.map { it.pid }
+                    if (now != parCols) { openPar(); return@launch }
+                }
+                val t = System.currentTimeMillis()
+                val v = obd.values.value
+                val row = StringBuilder(unix(t).dropLast(3)).append(',').append(clock.format(Date(t)))
+                for (pid in parCols) {
+                    row.append(',')
+                    val s = v[pid]
+                    if (s != null && t - s.timeMs < 10_000) row.append(Pids[pid]!!.format(s.value))
+                }
+                row.append('\n')
+                val text = row.toString()
+                put(w, text)
+                _st.update { it.copy(parRows = it.parRows + 1) }
+            }
+        }
+        refresh()
+    }
+
+    private fun closePar() {
+        parJob?.cancel(); parJob = null
+        val w = par ?: return
+        par = null
+        scope.launch(io) { try { w.close() } catch (_: Exception) {} ; scope.launch { refresh() } }
+        _st.update { it.copy(parFile = "") }
+    }
+
+    // ------------------------------------------------------------------ can_ + evt_
+
+    private fun openCan() {
+        closeCan()
+        val s = stamp()
+        val c = File(dir, "can_$s.log").bufferedWriter(); val e = File(dir, "evt_$s.txt").bufferedWriter()
+        put(e, "# OBD Dash tablet event log, time = Unix seconds (as in can_$s.log)\n")
+        can = c; evt = e
+        _st.update { it.copy(canFile = "can_$s.log", evtFile = "evt_$s.txt", canFrames = 0) }
+        link.say("Log: can_$s.log + evt_$s.txt (adapter: ${(link.state.value as? LinkState.Ready)?.what ?: "not connected"})")
+        refresh()
+    }
+
+    private fun closeCan() {
+        val c = can; val e = evt
+        can = null; evt = null
+        if (c != null || e != null) scope.launch(io) {
+            try { c?.close() } catch (_: Exception) {}
+            try { e?.close() } catch (_: Exception) {}
+            scope.launch { refresh() }
+        }
+        _st.update { it.copy(canFile = "", evtFile = "") }
+    }
+
+    // ------------------------------------------------------------------ reports, files
+
+    /** dtc_<what>_<date>.txt; returns the file name. */
+    fun saveReport(what: String, text: String): String {
+        val safe = what.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val name = "dtc_${safe}_${stamp()}.txt"
+        File(dir, name).writeText(text)
+        link.say("Saved $name")
+        refresh()
+        _st.update { it.copy(message = "saved $name") }
+        return name
+    }
+
+    fun refresh() {
+        val open = setOf(_st.value.parFile, _st.value.canFile, _st.value.evtFile)
+        val l = dir.listFiles()?.filter { it.isFile }?.map { LogFile(it.name, it.length(), it.lastModified(), it.name in open) }
+            ?.sortedByDescending { it.modified } ?: emptyList()
+        _st.update { it.copy(files = l) }
+    }
+
+    fun file(name: String) = File(dir, name)
+
+    /** Deletes files that are not open; returns how many. */
+    fun delete(names: Collection<String>): Int {
+        val open = setOf(_st.value.parFile, _st.value.canFile, _st.value.evtFile)
+        var n = 0
+        for (f in names) if (f !in open && File(dir, f).delete()) n++
+        refresh()
+        _st.update { it.copy(message = "deleted $n file(s)" + if (names.any { it in open }) " (open files kept)" else "") }
+        return n
+    }
+
+    /** First lines of a file for the viewer. */
+    fun preview(name: String, maxLines: Int = 400): String =
+        File(dir, name).useLines { s -> s.take(maxLines).joinToString("\n") }
+}

@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,11 +41,11 @@ enum class Page(val title: String, val step: String?) {
     DTC("DTCs", null),
     DIAG("Diag", null),
     DASH("Dash", null),
-    LOGS("Logs", "step 6: parameter / CAN logs, share as files"),
+    LOGS("Logs", null),
 }
 
 @Composable
-fun App(link: Link, obd: io.obddash.tablet.obd.Obd, dtcs: io.obddash.tablet.obd.Dtcs, diag: io.obddash.tablet.diag.Diag, importDb: () -> Unit, dash: io.obddash.tablet.dash.Dash, importDbc: () -> Unit, problem: String?, fixProblem: () -> Unit) {
+fun App(link: Link, obd: io.obddash.tablet.obd.Obd, dtcs: io.obddash.tablet.obd.Dtcs, diag: io.obddash.tablet.diag.Diag, importDb: () -> Unit, dash: io.obddash.tablet.dash.Dash, importDbc: () -> Unit, logger: io.obddash.tablet.logs.Logger, problem: String?, fixProblem: () -> Unit) {
     DashTheme {
         var page by rememberSaveable { mutableStateOf(Page.ADAPTER) }
         Row(Modifier.fillMaxSize().background(C.Bg).systemBarsPadding()) {
@@ -55,10 +57,10 @@ fun App(link: Link, obd: io.obddash.tablet.obd.Obd, dtcs: io.obddash.tablet.obd.
                     when (page) {
                         Page.ADAPTER -> AdapterPage(link, problem, fixProblem)
                         Page.OBD -> ObdPage(link, obd)
-                        Page.DTC -> DtcPage(link, dtcs)
-                        Page.DIAG -> DiagPage(link, diag, importDb)
+                        Page.DTC -> DtcPage(link, dtcs, logger)
+                        Page.DIAG -> DiagPage(link, diag, importDb, logger)
                         Page.DASH -> DashPage(link, dash, obd, importDbc)
-                        else -> Placeholder(page)
+                        Page.LOGS -> LogsPage(logger)
                     }
                 }
             }
@@ -68,7 +70,7 @@ fun App(link: Link, obd: io.obddash.tablet.obd.Obd, dtcs: io.obddash.tablet.obd.
 
 @Composable
 private fun Sidebar(current: Page, onSelect: (Page) -> Unit) {
-    Column(Modifier.width(130.dp).fillMaxHeight().background(C.Sidebar).padding(vertical = 8.dp)) {
+    Column(Modifier.width(130.dp).fillMaxHeight().background(C.Sidebar).verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
         Text("OBD Dash", color = C.Grey, fontSize = 14.sp, modifier = Modifier.padding(12.dp))
         for (p in Page.entries) {
             val sel = p == current
@@ -98,14 +100,6 @@ private fun StatusLine(link: Link) {
         Box(Modifier.width(12.dp).height(12.dp).clip(RoundedCornerShape(6.dp)).background(dot))
         Spacer(Modifier.width(10.dp))
         Text(text, color = C.Text, fontSize = 16.sp, maxLines = 1)
-    }
-}
-
-@Composable
-private fun Placeholder(p: Page) {
-    Column(Modifier.fillMaxSize().panel().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(p.title, color = C.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Text("Not built yet: ${p.step}", color = C.Grey, fontSize = 18.sp)
     }
 }
 

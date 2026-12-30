@@ -61,6 +61,12 @@ class Link(private val context: Context) {
     private var scanJob: Job? = null
     private var openJob: Job? = null
 
+    /** Raw log hook handed to every adapter connection (Logger). */
+    var frameTap: ((Boolean, Int, ByteArray) -> Unit)? = null
+        set(v) { field = v; elm?.tap = v }
+    /** Every console / status line (Logger: evt_ file). */
+    var onSay: ((String) -> Unit)? = null
+
     val bluetoothOn get() = btAdapter?.isEnabled == true
     val hasBluetooth get() = btAdapter != null
 
@@ -118,6 +124,7 @@ class Link(private val context: Context) {
                 t.open()
                 if (transport !== t) { t.close(); return@launch }    // replaced meanwhile
                 val e = Elm327(t, scope)
+                e.tap = frameTap
                 elm = e
                 val id = e.setup { say(fmt(it)) }
                 if (transport !== t) { t.close(); return@launch }
@@ -174,6 +181,7 @@ class Link(private val context: Context) {
 
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.ROOT)
     fun say(text: String) {
+        onSay?.invoke(text)
         _console.update { (it + "${clock.format(Date())}  $text").takeLast(300) }
     }
 }

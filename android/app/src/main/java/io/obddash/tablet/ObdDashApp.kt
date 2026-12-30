@@ -13,6 +13,8 @@ class ObdDashApp : Application() {
         private set
     lateinit var dash: io.obddash.tablet.dash.Dash
         private set
+    lateinit var logger: io.obddash.tablet.logs.Logger
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -21,5 +23,6 @@ class ObdDashApp : Application() {
         dtcs = io.obddash.tablet.obd.Dtcs(this, link)
         diag = io.obddash.tablet.diag.Diag(this, link)
         dash = io.obddash.tablet.dash.Dash(this, link)
+        logger = io.obddash.tablet.logs.Logger(this, link, obd)
     }
 }

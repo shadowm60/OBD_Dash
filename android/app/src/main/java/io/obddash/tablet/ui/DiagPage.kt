@@ -60,7 +60,8 @@ import io.obddash.tablet.diag.fmt
 private val Cyan = Color(0xFF39C5CF)
 
 @Composable
-fun DiagPage(link: Link, diag: Diag, importDb: () -> Unit) {
+fun DiagPage(link: Link, diag: Diag, importDb: () -> Unit, logger: io.obddash.tablet.logs.Logger) {
+    val adapterText = (link.state.collectAsState().value as? LinkState.Ready)?.let { "${it.what}, ${it.elm}" } ?: "not connected"
     val st by diag.state.collectAsState()
     val linkState by link.state.collectAsState()
     val ready = linkState is LinkState.Ready && st.busy.isEmpty() && st.db != null
@@ -72,6 +73,7 @@ fun DiagPage(link: Link, diag: Diag, importDb: () -> Unit) {
             DashButton("Import file", C.Btn) { importDb() }
             DashButton("Scan ECUs", C.Accent, enabled = ready) { diag.scan(false) }
             DashButton("Scan + DTCs", C.Accent, enabled = ready) { diag.scan(true) }
+            DashButton("Save report", C.Btn, enabled = st.scan.isNotEmpty() && st.busy.isEmpty()) { logger.saveReport("scan", diag.scanReport(adapterText)) }
             if (st.busy.isNotEmpty()) DashButton("Stop", C.Danger) { diag.cancel() }
             val info = buildString {
                 if (st.busy.isNotEmpty()) append("${st.busy}...") else append(st.message)
@@ -84,7 +86,7 @@ fun DiagPage(link: Link, diag: Diag, importDb: () -> Unit) {
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             EcuList(st, Modifier.width(360.dp).fillMaxHeight()) { diag.openEcu(it) }
             Box(Modifier.weight(1f).fillMaxHeight()) {
-                if (st.ecu != null) EcuPanel(st, diag, ready) else ScanReport(st)
+                if (st.ecu != null) EcuPanel(st, diag, ready) { logger.saveReport(st.ecu!!, diag.ecuReport(adapterText)) } else ScanReport(st)
             }
         }
     }
@@ -174,7 +176,7 @@ private fun DtcRow(d: EcuDtc) {
 private enum class Tab(val title: String) { INFO("Identification"), DTC("DTCs"), DATA("Read data") }
 
 @Composable
-private fun EcuPanel(st: DiagState, diag: Diag, ready: Boolean) {
+private fun EcuPanel(st: DiagState, diag: Diag, ready: Boolean, save: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(Tab.INFO) }
     val ecu = st.db?.ecus?.firstOrNull { it.name == st.ecu } ?: return
     val kwp = st.scan[ecu.name]?.proto?.let { it == Proto.KWP } ?: (ecu.protocol == Proto.KWP)
@@ -184,6 +186,7 @@ private fun EcuPanel(st: DiagState, diag: Diag, ready: Boolean) {
             Text("%03X / %03X  ·  %s".format(ecu.tx, ecu.rx, if (kwp) "KWP" else "UDS"), color = C.Grey, fontSize = 15.sp)
             Spacer(Modifier.weight(1f))
             for (t in Tab.entries) DashButton(t.title, if (t == tab) C.Accent else C.Btn) { tab = t }
+            DashButton("Save", C.Btn, enabled = st.ident.isNotEmpty() || st.dtcs != null) { save() }
             DashButton("Close", C.Btn) { diag.openEcu(null) }
         }
         Spacer(Modifier.height(8.dp))

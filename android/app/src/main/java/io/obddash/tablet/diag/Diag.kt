@@ -350,6 +350,43 @@ class Diag(private val context: Context, private val link: Link) {
         _st.update { it.copy(session = "") }
     }
 
+    private fun dtcLines(b: StringBuilder, l: List<EcuDtc>?, err: String?) {
+        when {
+            err != null -> b.append("  DTCs: $err\n")
+            l == null -> b.append("  DTCs: not read\n")
+            l.isEmpty() -> b.append("  no trouble codes\n")
+            else -> for (d in l) b.append("  %-10s status %02X: %-34s %s\n".format(d.code, d.status, d.statusText.joinToString(", "),
+                d.text.ifEmpty { "(no text in the database)" }))
+        }
+    }
+
+    private fun header(title: String, adapter: String) = StringBuilder("OBD Dash tablet - $title\n" +
+        "Date: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date())}\n" +
+        "Database: ${_st.value.file}\nAdapter: $adapter\n\n")
+
+    /** dtc_scan_<date>.txt: every ECU of the last scan, state + DTCs (the dash's Save report). */
+    fun scanReport(adapter: String): String {
+        val b = header("ECU scan", adapter)
+        for (e in _st.value.db?.ecus ?: emptyList()) {
+            val s = _st.value.scan[e.name] ?: EcuScan()
+            b.append("%s (%03X / %03X): %s\n".format(e.name, e.tx, e.rx, when (s.seen) {
+                Seen.YES -> "answers" + (s.proto?.let { " ($it)" } ?: "") + (s.nrc?.let { " NRC %02X".format(it) } ?: "")
+                Seen.NO -> "no answer"; Seen.ERROR -> "error"; else -> "not scanned" }))
+            if (s.seen == Seen.YES) dtcLines(b, s.dtcs, s.dtcError)
+        }
+        return b.toString()
+    }
+
+    /** dtc_<ECU>_<date>.txt: identification + DTCs of the open ECU. */
+    fun ecuReport(adapter: String): String {
+        val st = _st.value
+        val e = ecuByName(st.ecu) ?: return ""
+        val b = header("${e.name} (%03X / %03X)".format(e.tx, e.rx), adapter)
+        if (st.ident.isNotEmpty()) { b.append("Identification:\n"); for ((n, v) in st.ident) b.append("  %-28s %s\n".format(n, v)); b.append("\n") }
+        b.append("Trouble codes:\n"); dtcLines(b, st.dtcs, if (st.dtcs == null && st.dtcMsg.isNotEmpty()) st.dtcMsg else null)
+        return b.toString()
+    }
+
     fun fieldsOf(req: ByteArray): List<Field> {
         val ecu = ecuByName(_st.value.ecu) ?: return emptyList()
         return _st.value.db?.fieldsFor(ecu, req.map { it.toInt() and 0xFF }) ?: emptyList()

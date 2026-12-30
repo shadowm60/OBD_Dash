@@ -36,7 +36,7 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun DtcPage(link: Link, dtcs: Dtcs) {
+fun DtcPage(link: Link, dtcs: Dtcs, logger: io.obddash.tablet.logs.Logger) {
     val st by dtcs.state.collectAsState()
     val linkState by link.state.collectAsState()
     val ready = linkState is LinkState.Ready && st.busy.isEmpty()
@@ -48,6 +48,8 @@ fun DtcPage(link: Link, dtcs: Dtcs) {
             DashButton("Read DTCs", C.Accent, enabled = ready) { dtcs.read() }
             DashButton("Freeze frame", C.Btn, enabled = ready) { dtcs.freezeFrame() }
             DashButton("Clear DTCs", C.Danger, enabled = ready) { confirm = true }
+            DashButton("Save report", C.Btn, enabled = st.readAt > 0) {
+                logger.saveReport("obd", dtcs.report((linkState as? LinkState.Ready)?.let { "${it.what}, ${it.elm}" } ?: "not connected")) }
             val info = buildString {
                 if (st.busy.isNotEmpty()) append("${st.busy}...")
                 else if (st.message.isNotEmpty()) append(st.message)

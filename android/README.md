@@ -32,7 +32,7 @@ Developer options > USB debugging on; connect USB and allow the PC.
 | 4 | Diag: database files (every `sd/db/diag/*.txt` bundled at build time, plus Import file), Scan ECUs / Scan + DTCs (UDS 3E 00, then KWP 10 81, as the dash), ECU page: identification (22 F1xx / KWP 1A from `[kwp_id]`), DTCs (19 02 FF / KWP 18 ..) with the status bits listed, clear (14) with confirmation, Read data (list, `F190` = 22, `01` = 21, whole requests; read-only list as the dash), Live every 0.5 s with changed bytes amber / cyan, `[field]` values of a block | built, tested on the tablet with the simulated adapter (UDS engine 7E0, KWP gearbox 7E1); not tried on a car yet |
 | 4b | Diag: session keepalive (positive 10 03 on Read data -> 3E 80 every 2 s while idle; ends on 10 01, other ECU, 10 min idle) | built, simulator-tested only |
 | 5 | Dash: DBC files (Import DBC, or `sd/db/dbc/*.dbc` bundled), Base ID (bus ID of the lowest DBC ID), adapter monitor (ATCAF0 ATCSM0 ATCF/ATCM = smallest block over the DBC's IDs, ATMA, restart on BUFFER FULL; stops by itself when OBD / Diag / console need the adapter), 3 x 3 tiles (`--` after 3 s), tap = signal + warning / alarm limits (amber / red blinking, 1 % hysteresis), layout per DBC in the dash's line format, All signals table | built, tested on the tablet with the simulated adapter and the owner's hyundai_i20_pb.dbc (~84 frames/s); not on a car |
-| 6 | Logs: parameter / CAN logs, shared as files | |
+| 6 | Logs: Log parameters (`par_<date>.csv`, every 200 ms while OBD runs, new file on start / selection change), Log raw CAN (`can_<date>.log` candump: every frame sent / reported by the adapter incl. monitor frames, + `evt_<date>.txt`), reports `dtc_obd_` (DTC page), `dtc_scan_` / `dtc_<ECU>_` (Diag), file list with viewer, multi-select Share (Android share sheet) / Delete; folder `Android/data/io.obddash.tablet/files/logs` (also over USB) | built, tested on the emulator with the simulated adapter (all four file types, share sheet); not on the tablet / a car yet |
 
 ## Layout
 
@@ -54,6 +54,7 @@ Developer options > USB debugging on; connect USB and allow the PC.
 | `diag/DiagDb.kt` | port of the dash's database parser (`docs/diag_db.md`): [ecu] [did] [kwp_id] [field] [dtc], decoding, read-only allow list |
 | `dash/Dbc.kt` | port of the dash's DBC parser (components/dbc): Intel / Motorola, signed, mux, ID offset |
 | `dash/Dash.kt`, `ui/DashPage.kt` | DBC files, base ID, layout + limits (SharedPreferences `dash`), monitor loop, Dash page |
+| `logs/Logger.kt`, `ui/LogsPage.kt` | log files (formats as the dash's datalog), reports, file list / share (FileProvider `io.obddash.tablet.files`) |
 | `diag/Diag.kt`, `ui/DiagPage.kt` | Diag jobs (scan, identification, DTCs, clear, read data / live) over `Elm327.request(tx, rx, ..)` (ATSH / ATCRA only on change), Diag page |
 | `ui/` | dark sidebar layout + status line like the dash |
 

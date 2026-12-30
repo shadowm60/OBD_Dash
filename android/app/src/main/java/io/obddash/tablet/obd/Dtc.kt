@@ -6,7 +6,8 @@ enum class DtcKind(val title: String, val service: Int) {
     STORED("stored", 0x03), PENDING("pending", 0x07), PERMANENT("permanent", 0x0A)
 }
 
-data class Dtc(val code: String, val kind: DtcKind, val ecu: String, val text: String)
+/** One code of one ECU; [kinds] = every list it was in (stored, pending, permanent). */
+data class Dtc(val code: String, val kinds: Set<DtcKind>, val ecu: String, val text: String)
 
 object DtcCodes {
     private val SYSTEM = "PCBU"

@@ -77,9 +77,10 @@ fun DtcPage(link: Link, dtcs: Dtcs) {
                                 Text(d.text.ifEmpty { "(no text)" }, color = C.Text, fontSize = 17.sp)
                                 Text(d.ecu, color = C.Grey, fontSize = 14.sp)
                             }
-                            Text(d.kind.title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = when (d.kind) {
-                                DtcKind.STORED -> C.Warn; DtcKind.PENDING -> C.Accent; DtcKind.PERMANENT -> C.Danger
-                            })
+                            Column(horizontalAlignment = Alignment.End) {
+                                for (k in d.kinds) Text(k.title, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                                    color = when (k) { DtcKind.STORED -> C.Warn; DtcKind.PENDING -> C.Accent; DtcKind.PERMANENT -> C.Danger })
+                            }
                         }
                     }
                 }

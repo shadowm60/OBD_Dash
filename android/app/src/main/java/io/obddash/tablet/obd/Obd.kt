@@ -117,7 +117,7 @@ class Obd(context: Context, private val link: Link) {
             }
             val cmd = "01" + batch.joinToString("") { it.hex } + if (countDigit) "1" else ""
             val r = try {
-                e.command(cmd, 2000)
+                e.request(0x7DF, 0, cmd, 2000)
             } catch (ex: IOException) {
                 if (e.closed) return
                 quiet++; phase("no answer ($quiet)"); continue
@@ -160,7 +160,7 @@ class Obd(context: Context, private val link: Link) {
         val s = HashSet<Int>()
         var base = 0
         while (base <= 0xC0) {
-            val r = try { e.command("01%02X".format(base), 5000) } catch (_: IOException) { break }
+            val r = try { e.request(0x7DF, 0, "01%02X".format(base), 5000) } catch (_: IOException) { break }
             var any = false
             for (payload in CanText.messages(r.lines).values) {
                 val d = Pids.splitAnswer(payload)[base] ?: continue

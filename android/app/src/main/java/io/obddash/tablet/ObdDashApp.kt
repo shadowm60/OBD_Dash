@@ -9,11 +9,14 @@ class ObdDashApp : Application() {
         private set
     lateinit var dtcs: io.obddash.tablet.obd.Dtcs
         private set
+    lateinit var diag: io.obddash.tablet.diag.Diag
+        private set
 
     override fun onCreate() {
         super.onCreate()
         link = Link(this)
         obd = io.obddash.tablet.obd.Obd(this, link)
         dtcs = io.obddash.tablet.obd.Dtcs(this, link)
+        diag = io.obddash.tablet.diag.Diag(this, link)
     }
 }

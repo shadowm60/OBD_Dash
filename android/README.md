@@ -28,8 +28,9 @@ Developer options > USB debugging on; connect USB and allow the PC.
 |---|---|---|
 | 1 | Adapter: scan (Classic + BLE), connect, ELM327 set-up, console, simulated adapter, "Connect last" | tested OK on the Lenovo Tab M10 FHD with the Vgate iCar Pro 2S over BLE (2026-12-30) |
 | 2 | OBD: supported PIDs (01 00/20/40..), polling of selected + supported PIDs (FAST / MEDIUM 500 ms / SLOW 2 s, several per request while the answer fits one frame, response count digit, fallback to 1 PID), rpm + speed gauges with animated needles, value tiles (`--` after 10 s), Select parameters (saved) | works on the tablet (owner, 2026-12-30); simulated adapter: ~54 values/s, 48 ms/request, 3 PIDs/request |
-| 3 | DTCs: MIL + count (01 01), stored / pending / permanent (03 / 07 / 0A) from every ECU, texts from `sd/db/diag/generic.txt` (bundled as an asset at build time) else the SAE J2012 group, clear (04) with confirmation, freeze frame 0 (02 02 00 + supported PIDs) | built, tested on the tablet with the simulated adapter; not tried on a car yet |
-| 4 | Diag: ECU scan, identification, DTCs, read data, `[field]` blocks (database files from `sd/db/diag/`) | next |
+| 3 | DTCs: MIL + count (01 01), stored / pending / permanent (03 / 07 / 0A) from every ECU, texts from `sd/db/diag/generic.txt` (bundled as an asset at build time) else the SAE J2012 group, clear (04) with confirmation, freeze frame 0 (02 02 00 + supported PIDs); one row per code and ECU with its lists (stored / pending / permanent) | built, tested on the tablet with the simulated adapter; not tried on a car yet |
+| 4 | Diag: database files (every `sd/db/diag/*.txt` bundled at build time, plus Import file), Scan ECUs / Scan + DTCs (UDS 3E 00, then KWP 10 81, as the dash), ECU page: identification (22 F1xx / KWP 1A from `[kwp_id]`), DTCs (19 02 FF / KWP 18 ..) with the status bits listed, clear (14) with confirmation, Read data (list, `F190` = 22, `01` = 21, whole requests; read-only list as the dash), Live every 0.5 s with changed bytes amber / cyan, `[field]` values of a block | built, tested on the tablet with the simulated adapter (UDS engine 7E0, KWP gearbox 7E1); not tried on a car yet |
+| 4b | Diag: session keepalive (10 03 + 3E 80), save reports | |
 | 5 | Dash tiles from a DBC (adapter monitor mode, ATMA) | |
 | 6 | Logs: parameter / CAN logs, shared as files | |
 
@@ -50,6 +51,8 @@ Developer options > USB debugging on; connect USB and allow the PC.
 | `obd/Obd.kt` | discovery + polling loop, values / status flows, selection (SharedPreferences `obd`) |
 | `ui/ObdPage.kt`, `ui/Gauge.kt` | OBD page: gauges, tiles, parameter selection |
 | `obd/Dtc.kt`, `obd/Dtcs.kt`, `ui/DtcPage.kt` | DTC codes / texts, read / clear / freeze frame jobs, DTC page |
+| `diag/DiagDb.kt` | port of the dash's database parser (`docs/diag_db.md`): [ecu] [did] [kwp_id] [field] [dtc], decoding, read-only allow list |
+| `diag/Diag.kt`, `ui/DiagPage.kt` | Diag jobs (scan, identification, DTCs, clear, read data / live) over `Elm327.request(tx, rx, ..)` (ATSH / ATCRA only on change), Diag page |
 | `ui/` | dark sidebar layout + status line like the dash |
 
 ## Android 10 notes

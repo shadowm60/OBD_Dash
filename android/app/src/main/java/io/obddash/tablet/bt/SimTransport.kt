@@ -17,6 +17,10 @@ class SimTransport : BaseTransport() {
     private val pending = mutableListOf(0x0420)                 // P0420
     private val permanent = mutableListOf(0x0301)               // stays after 04, as in a real car
     private var frozen = true
+    private var tx = 0x7DF                  // ATSH
+    private var rxId = 0                    // ATCRA (0 = automatic)
+    private val engineDtcs = mutableListOf(0x030100 to 0x2F, 0x017100 to 0x08)   // UDS: P0301 failed+confirmed, P0171 confirmed
+    private var gearDtcs = true
 
     override suspend fun open() {
         delay(300)
@@ -44,7 +48,11 @@ class SimTransport : BaseTransport() {
         c == "ATH1" -> { headers = true; "OK" }
         c == "ATS0" -> { spaces = false; "OK" }
         c == "ATS1" -> { spaces = true; "OK" }
+        c.startsWith("ATSH") -> { tx = c.substring(4).toIntOrNull(16) ?: tx; "OK" }
+        c == "ATCRA" -> { rxId = 0; "OK" }
+        c.startsWith("ATCRA") -> { rxId = c.substring(5).toIntOrNull(16) ?: 0; "OK" }
         c.startsWith("AT") -> "OK"
+        tx != 0x7DF && c.all { it in "0123456789ABCDEF" } -> diag(c)
         c == "0101" -> frame(if (stored.isEmpty()) "41 01 00 07 E5 00" else "41 01 8${stored.size} 07 E5 00")
         c == "03" -> dtcs(0x43, stored)
         c == "07" -> dtcs(0x47, pending)
@@ -90,6 +98,57 @@ class SimTransport : BaseTransport() {
         }
     }
 
+    /** Physical requests: 7E0 = engine (UDS), 7E1 = gearbox (KWP), nothing else answers. */
+    private fun diag(c: String): String {
+        val r = (0 until c.length / 2).map { c.substring(2 * it, 2 * it + 2).toInt(16) }
+        val hx = { l: List<Int> -> l.joinToString(" ") { "%02X".format(it) } }
+        val ascii = { t: String -> t.map { it.code } }
+        val s = (System.currentTimeMillis() - t0) / 1000.0
+        val wave = (kotlin.math.sin(s / 3.0) + 1) / 2
+        fun neg(sid: Int, nrc: Int) = hx(listOf(0x7F, sid, nrc))
+        val head = if (rxId != 0) "%03X".format(rxId) else "%03X".format(tx + 8)
+        val ans: String? = when (tx) {
+            0x7E0 -> when {
+                r == listOf(0x3E, 0x00) -> "7E 00"
+                r == listOf(0x10, 0x81) -> null                              // UDS: 81 = suppress answer
+                r.size == 3 && r[0] == 0x22 -> when ((r[1] shl 8) or r[2]) {
+                    0xF190 -> hx(listOf(0x62, 0xF1, 0x90) + ascii("KMHBT51DPCU000001"))
+                    0xF187 -> hx(listOf(0x62, 0xF1, 0x87) + ascii("39110-03050"))
+                    0xF189 -> hx(listOf(0x62, 0xF1, 0x89) + ascii("SIM 1.0"))
+                    0xF18C -> hx(listOf(0x62, 0xF1, 0x8C) + ascii("SIM0000001"))
+                    0xF197 -> hx(listOf(0x62, 0xF1, 0x97) + ascii("SIMULATOR"))
+                    0xF40C -> { val v = ((800 + wave * 5200) * 4).toInt(); hx(listOf(0x62, 0xF4, 0x0C, v shr 8, v and 0xFF)) }
+                    0xF40D -> hx(listOf(0x62, 0xF4, 0x0D, (wave * 120).toInt()))
+                    0xF405 -> hx(listOf(0x62, 0xF4, 0x05, (40 + minOf(90.0, s / 2)).toInt()))
+                    else -> neg(0x22, 0x31)
+                }
+                r == listOf(0x19, 0x02, 0xFF) -> hx(listOf(0x59, 0x02, 0xFF) +
+                    engineDtcs.flatMap { (code, st) -> listOf(code shr 16, (code shr 8) and 0xFF, code and 0xFF, st) })
+                r == listOf(0x14, 0xFF, 0xFF, 0xFF) -> { engineDtcs.clear(); "54" }
+                r.isNotEmpty() -> neg(r[0], 0x11)
+                else -> null
+            }
+            0x7E1 -> when {
+                r == listOf(0x3E, 0x00) -> null                              // KWP ECU: no UDS tester present
+                r == listOf(0x10, 0x81) -> "50 81"
+                r == listOf(0x1A, 0x90) -> hx(listOf(0x5A, 0x90) + ascii("KMHBT51DPCU000001"))
+                r == listOf(0x1A, 0x91) -> hx(listOf(0x5A, 0x91) + ascii("46300-23050"))
+                r.size >= 2 && r[0] == 0x18 -> if (gearDtcs) "58 01 07 00 E0" else "58 00"   // P0700, present + MIL
+                r == listOf(0x14, 0xFF, 0x00) -> { gearDtcs = false; "54 FF 00" }
+                r == listOf(0x21, 0x01) -> {
+                    val rpm = (800 + wave * 5200).toInt()
+                    hx(listOf(0x61, 0x01, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00, rpm and 0xFF, rpm shr 8,
+                        0x00, (wave * 120).toInt(), 0x00, 0x5A, 0x00, 0x00, 0x00, (s.toInt() and 0xFF), 0x00))
+                }
+                r.isNotEmpty() && r[0] == 0x21 -> neg(0x21, 0x12)
+                r.isNotEmpty() -> neg(r[0], 0x11)
+                else -> null
+            }
+            else -> null
+        }
+        return if (ans == null) "NO DATA" else frame(ans, head)
+    }
+
     /** 43 / 47 / 4A with the CAN count byte, then two bytes per code. */
     private fun dtcs(sid: Int, codes: List<Int>): String =
         frame((listOf(sid, codes.size) + codes.flatMap { listOf(it shr 8, it and 0xFF) }).joinToString(" ") { "%02X".format(it) })
@@ -112,7 +171,7 @@ class SimTransport : BaseTransport() {
     }
 
     /** One single frame (<= 7 data bytes) or a multi-frame answer, formatted like the adapter. */
-    private fun frame(hex: String): String {
+    private fun frame(hex: String, head: String = "7E8"): String {
         val b = hex.split(" ").map { it.toInt(16) }
         val lines = mutableListOf<List<Int>>()
         if (b.size <= 7) {
@@ -124,7 +183,7 @@ class SimTransport : BaseTransport() {
         }
         val sep = if (spaces) " " else ""
         return lines.joinToString("\r") { l ->
-            (if (headers) "7E8$sep" else "") + l.joinToString(sep) { "%02X".format(it) }
+            (if (headers) "$head$sep" else "") + l.joinToString(sep) { "%02X".format(it) }
         }
     }
 

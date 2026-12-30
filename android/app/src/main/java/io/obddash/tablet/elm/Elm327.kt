@@ -40,6 +40,34 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
 
     /** Sends one command (no CR needed) and waits for the prompt. */
     suspend fun command(cmd: String, timeoutMs: Long = 2500): ElmReply = lock.withLock {
+        if (cmd.trim().startsWith("AT", true)) { curTx = -1; curRx = -1 }   // console may change them
+        raw(cmd, timeoutMs)
+    }
+
+    // CAN IDs the adapter uses now (-1 = unknown, rx 0 = automatic: any 7E8..7EF)
+    private var curTx = -1
+    private var curRx = -1
+
+    /**
+     * A request to [tx] with the answers taken from [rx] (0 = automatic, functional
+     * requests): ATSH / ATCRA only when they change, like the dash's obd_elm.c.
+     * Holds the adapter for the whole exchange, so OBD polling and Diag can share it.
+     */
+    suspend fun request(tx: Int, rx: Int, hex: String, timeoutMs: Long = 2500): ElmReply = lock.withLock {
+        if (tx != curTx) {
+            val r = raw("ATSH%03X".format(tx), 2500)
+            if (!r.ok) { curTx = -1; throw IOException("ATSH refused: ${r.text}") }
+            curTx = tx
+        }
+        if (rx != curRx) {
+            val r = raw(if (rx == 0) "ATCRA" else "ATCRA%03X".format(rx), 2500)
+            if (!r.ok) { curRx = -1; throw IOException("ATCRA refused: ${r.text}") }
+            curRx = rx
+        }
+        raw(hex, timeoutMs)
+    }
+
+    private suspend fun raw(cmd: String, timeoutMs: Long): ElmReply {
         if (closed) throw IOException("adapter not connected")
         while (prompts.tryReceive().isSuccess) { /* drop answers nobody waited for */ }
         val t0 = System.currentTimeMillis()
@@ -50,7 +78,7 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
             transport.write("\r".toByteArray())      // abort a running search, like obd_elm.c
             throw IOException("$cmd: no prompt within $timeoutMs ms")
         }
-        ElmReply(cmd.trim(), parseLines(raw, cmd), System.currentTimeMillis() - t0)
+        return ElmReply(cmd.trim(), parseLines(raw, cmd), System.currentTimeMillis() - t0)
     }
 
     /** The dash's set-up (obd_elm.c): reset, no echo / linefeeds / spaces, headers on, CAN 11/500. */
@@ -60,6 +88,7 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
             val r = command(c).also(log)
             if (!r.ok) throw IOException("$c refused: ${r.text}")
         }
+        curTx = 0x7DF; curRx = 0                    // ATSP / ATZ defaults
         return id.lines.lastOrNull { it.startsWith("ELM") } ?: id.text
     }
 

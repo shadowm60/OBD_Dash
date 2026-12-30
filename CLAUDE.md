@@ -484,10 +484,13 @@ Kotlin 2.2.10 (as the owner's HelloCounter), minSdk 29, JAVA_HOME=/opt/android-s
 Step 1 (Adapter page scan / connect / set-up / console) tested OK on the tablet with the Vgate over
 BLE (2026-12-30). Step 2 (OBD page: supported PIDs, polling, rpm / speed gauges, tiles, Select
 parameters) works (owner). Step 3 (DTCs: 03 / 07 / 0A, clear 04, freeze frame 02) built and
-tested on the tablet with the simulated adapter only, not on a car yet.
+tested on the tablet with the simulated adapter only, not on a car yet. Step 4 (Diag: db files from
+sd/db/diag bundled + Import, scan, identification, DTCs, clear, Read data / Live, [field] values)
+built, simulator-tested on the tablet; not on a car. The owner's untracked sd/db/diag files get
+bundled into the APK (local build only).
 Tablet over adb: `~/Android/Sdk/platform-tools/adb` (device HPV35VEF), install
 `android/app/build/outputs/apk/debug/app-debug.apk`; the owner may have the real adapter connected:
-don't start polling on it without asking. Next: step 4 Diag. Steps table in android/README.md.
+don't start polling on it without asking. Next: step 4b (session keepalive, reports) or 5 Dash. Steps table in android/README.md.
 
 **E. Hardware extension (2026-12-30, research only, docs/hw_extension.md)**: no free GPIO on
 a connector except GPIO6 on the 7" (J8); RS485 (5" 43/44, 7" 15/16) is the proposed link to an

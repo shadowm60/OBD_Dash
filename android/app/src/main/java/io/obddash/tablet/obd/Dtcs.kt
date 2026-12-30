@@ -51,7 +51,7 @@ class Dtcs(context: Context, private val link: Link) {
     /** Request -> payloads per sender (empty on NO DATA). */
     private suspend fun ask(cmd: String, timeoutMs: Long = 5000): Map<String, IntArray> {
         val e = link.elm ?: throw IOException("adapter not connected")
-        return CanText.messages(e.command(cmd, timeoutMs).lines)
+        return CanText.messages(e.request(0x7DF, 0, cmd, timeoutMs).lines)
     }
 
     fun read() = job("reading") { readNow() }
@@ -63,17 +63,18 @@ class Dtcs(context: Context, private val link: Link) {
             mil = (mil ?: false) || (d[0] and 0x80) != 0
             cnt = (cnt ?: 0) + (d[0] and 0x7F)
         }
-        val list = ArrayList<Dtc>()
+        val found = LinkedHashMap<Pair<String, String>, MutableSet<DtcKind>>()     // (ecu, code) -> kinds
         for (k in DtcKind.entries) {
             for ((head, p) in ask("%02X".format(k.service))) {
                 if (p.isEmpty() || p[0] != k.service + 0x40) continue
-                for (c in DtcCodes.parse(p)) list += Dtc(c, k, DtcCodes.ecuName(head), textFor(c))
+                for (c in DtcCodes.parse(p)) found.getOrPut(DtcCodes.ecuName(head) to c) { sortedSetOf() } += k
             }
         }
+        val list = found.map { (key, kinds) -> Dtc(key.second, kinds, key.first, textFor(key.second)) }
         _state.value = _state.value.copy(readAt = System.currentTimeMillis(), mil = mil, milCount = cnt,
-            codes = list.sortedWith(compareBy({ it.kind }, { it.ecu }, { it.code })),
+            codes = list.sortedWith(compareBy({ it.kinds.min() }, { it.ecu }, { it.code })),
             message = if (list.isEmpty()) "no trouble codes" else "${list.size} code(s)")
-        link.say("DTC: ${list.joinToString { "${it.code} ${it.kind.title}" }.ifEmpty { "none" }}")
+        link.say("DTC: ${list.joinToString { "${it.code} ${it.kinds.joinToString("/") { k -> k.title }}" }.ifEmpty { "none" }}")
     }
 
     /** Service 04: clears codes, freeze frame and readiness in every emission ECU. */

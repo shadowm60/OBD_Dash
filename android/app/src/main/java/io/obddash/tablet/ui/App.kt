@@ -36,14 +36,14 @@ import io.obddash.tablet.LinkState
 enum class Page(val title: String, val step: String?) {
     ADAPTER("Adapter", null),
     OBD("OBD", null),
-    DTC("DTCs", "step 3: read / clear trouble codes, freeze frame"),
+    DTC("DTCs", null),
     DIAG("Diag", "step 4: ECU scan, identification, DTCs, read data (database files from the dash)"),
     DASH("Dash", "step 5: dash tiles from a DBC (adapter monitor mode)"),
     LOGS("Logs", "step 6: parameter / CAN logs, share as files"),
 }
 
 @Composable
-fun App(link: Link, obd: io.obddash.tablet.obd.Obd, problem: String?, fixProblem: () -> Unit) {
+fun App(link: Link, obd: io.obddash.tablet.obd.Obd, dtcs: io.obddash.tablet.obd.Dtcs, problem: String?, fixProblem: () -> Unit) {
     DashTheme {
         var page by rememberSaveable { mutableStateOf(Page.ADAPTER) }
         Row(Modifier.fillMaxSize().background(C.Bg).systemBarsPadding()) {
@@ -55,6 +55,7 @@ fun App(link: Link, obd: io.obddash.tablet.obd.Obd, problem: String?, fixProblem
                     when (page) {
                         Page.ADAPTER -> AdapterPage(link, problem, fixProblem)
                         Page.OBD -> ObdPage(link, obd)
+                        Page.DTC -> DtcPage(link, dtcs)
                         else -> Placeholder(page)
                     }
                 }

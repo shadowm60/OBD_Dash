@@ -27,9 +27,9 @@ Developer options > USB debugging on; connect USB and allow the PC.
 | Step | Page | State |
 |---|---|---|
 | 1 | Adapter: scan (Classic + BLE), connect, ELM327 set-up, console, simulated adapter, "Connect last" | tested OK on the Lenovo Tab M10 FHD with the Vgate iCar Pro 2S over BLE (2026-12-30) |
-| 2 | OBD: supported PIDs (01 00/20/40..), polling of selected + supported PIDs (FAST / MEDIUM 500 ms / SLOW 2 s, several per request while the answer fits one frame, response count digit, fallback to 1 PID), rpm + speed gauges with animated needles, value tiles (`--` after 10 s), Select parameters (saved) | built, tested on the tablet with the simulated adapter (~54 values/s, 48 ms/request, 3 PIDs/request); not tried on a car yet |
-| 3 | DTCs: read / clear, freeze frame | next |
-| 4 | Diag: ECU scan, identification, DTCs, read data, `[field]` blocks (database files from `sd/db/diag/`) | |
+| 2 | OBD: supported PIDs (01 00/20/40..), polling of selected + supported PIDs (FAST / MEDIUM 500 ms / SLOW 2 s, several per request while the answer fits one frame, response count digit, fallback to 1 PID), rpm + speed gauges with animated needles, value tiles (`--` after 10 s), Select parameters (saved) | works on the tablet (owner, 2026-12-30); simulated adapter: ~54 values/s, 48 ms/request, 3 PIDs/request |
+| 3 | DTCs: MIL + count (01 01), stored / pending / permanent (03 / 07 / 0A) from every ECU, texts from `sd/db/diag/generic.txt` (bundled as an asset at build time) else the SAE J2012 group, clear (04) with confirmation, freeze frame 0 (02 02 00 + supported PIDs) | built, tested on the tablet with the simulated adapter; not tried on a car yet |
+| 4 | Diag: ECU scan, identification, DTCs, read data, `[field]` blocks (database files from `sd/db/diag/`) | next |
 | 5 | Dash tiles from a DBC (adapter monitor mode, ATMA) | |
 | 6 | Logs: parameter / CAN logs, shared as files | |
 
@@ -49,6 +49,7 @@ Developer options > USB debugging on; connect USB and allow the PC.
 | `obd/Scheduler.kt` | next batch of PIDs (the dash's obd_pid_next_batch, answer kept in one frame) |
 | `obd/Obd.kt` | discovery + polling loop, values / status flows, selection (SharedPreferences `obd`) |
 | `ui/ObdPage.kt`, `ui/Gauge.kt` | OBD page: gauges, tiles, parameter selection |
+| `obd/Dtc.kt`, `obd/Dtcs.kt`, `ui/DtcPage.kt` | DTC codes / texts, read / clear / freeze frame jobs, DTC page |
 | `ui/` | dark sidebar layout + status line like the dash |
 
 ## Android 10 notes

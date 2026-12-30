@@ -326,8 +326,8 @@ to measure before printing: see `CAD/README.md`.
 4. SD card logging (done)
 5. Back cover for the car (designed in `CAD/`, waiting for measurements, not printed)
 8. Android tablet app (`android/`, Kotlin + Compose, ELM327 over BLE / Bluetooth Classic):
-   step 1 (adapter scan / connect / console) tested on the tablet with the Vgate; step 2 (OBD live
-   data, gauges) built, simulator-tested; see [android/README.md](android/README.md).
+   step 1 (adapter scan / connect / console) and step 2 (OBD live data, gauges) work on the tablet;
+   step 3 (DTCs, freeze frame) built, simulator-tested; see [android/README.md](android/README.md).
 7. Hardware extension (research only): free pins of both boards, and an OBD-connector board with
    two CAN FD channels + K-line behind an STM32 co-processor, linked over RS485:
    [docs/hw_extension.md](docs/hw_extension.md).

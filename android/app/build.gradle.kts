@@ -20,11 +20,21 @@ android {
     buildFeatures {
         compose = true
     }
+    sourceSets {
+        // the database files the dash uses (repo folder sd/ = SD card), bundled as assets
+        getByName("main").assets.directories.add(layout.buildDirectory.dir("generated/dbassets").get().asFile.path)
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+
+val dbAssets = tasks.register<Sync>("dbAssets") {
+    from(rootProject.file("../sd/db/diag")) { include("generic.txt") }
+    into(layout.buildDirectory.dir("generated/dbassets/db/diag"))
+}
+tasks.named("preBuild") { dependsOn(dbAssets) }
 
 dependencies {
     implementation(platform(libs.compose.bom))

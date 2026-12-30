@@ -59,6 +59,7 @@ class Link(private val context: Context) {
         private set
     private var scanner: Scanner? = null
     private var scanJob: Job? = null
+    private var openJob: Job? = null
 
     val bluetoothOn get() = btAdapter?.isEnabled == true
     val hasBluetooth get() = btAdapter != null
@@ -112,12 +113,14 @@ class Link(private val context: Context) {
         transport = t
         _state.value = LinkState.Connecting(t.title)
         say("connecting: ${t.title}")
-        scope.launch {
+        openJob = scope.launch {
             try {
                 t.open()
+                if (transport !== t) { t.close(); return@launch }    // replaced meanwhile
                 val e = Elm327(t, scope)
                 elm = e
                 val id = e.setup { say(fmt(it)) }
+                if (transport !== t) { t.close(); return@launch }
                 val detail = (t as? BleTransport)?.info ?: ""
                 _state.value = LinkState.Ready(t.title, id, detail)
                 say("ready: $id${if (detail.isNotEmpty()) " ($detail)" else ""}")
@@ -125,6 +128,7 @@ class Link(private val context: Context) {
                 watch(e)
             } catch (ex: Exception) {
                 t.close()
+                if (ex is kotlinx.coroutines.CancellationException) throw ex
                 if (transport === t) {
                     transport = null; elm = null
                     _state.value = LinkState.Failed(ex.message ?: ex.toString())
@@ -145,6 +149,8 @@ class Link(private val context: Context) {
     }
 
     fun disconnect() {
+        openJob?.cancel()
+        openJob = null
         transport?.close()
         transport = null
         elm = null

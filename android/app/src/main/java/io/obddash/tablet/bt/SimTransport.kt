@@ -13,6 +13,10 @@ class SimTransport : BaseTransport() {
     private var echo = true
     private var spaces = true
     private var t0 = System.currentTimeMillis()
+    private val stored = mutableListOf(0x0301, 0x0171)          // P0301, P0171
+    private val pending = mutableListOf(0x0420)                 // P0420
+    private val permanent = mutableListOf(0x0301)               // stays after 04, as in a real car
+    private var frozen = true
 
     override suspend fun open() {
         delay(300)
@@ -41,6 +45,12 @@ class SimTransport : BaseTransport() {
         c == "ATS0" -> { spaces = false; "OK" }
         c == "ATS1" -> { spaces = true; "OK" }
         c.startsWith("AT") -> "OK"
+        c == "0101" -> frame(if (stored.isEmpty()) "41 01 00 07 E5 00" else "41 01 8${stored.size} 07 E5 00")
+        c == "03" -> dtcs(0x43, stored)
+        c == "07" -> dtcs(0x47, pending)
+        c == "0A" -> dtcs(0x4A, permanent)
+        c == "04" -> { stored.clear(); pending.clear(); frozen = false; frame("44") }
+        c.startsWith("02") && c.length == 6 -> freeze(c.substring(2, 4).toInt(16))
         c.startsWith("01") && c.length >= 4 -> obd01(c)
         c == "0902" -> frame("49 02 01 4B 4D 48 42 54 35 31 44 50 43 55 30 30 30 30 30 31")
         c.all { it in "0123456789ABCDEF" } -> "NO DATA"
@@ -78,6 +88,27 @@ class SimTransport : BaseTransport() {
             0x42 -> listOf(0x31, 0x38)
             else -> null
         }
+    }
+
+    /** 43 / 47 / 4A with the CAN count byte, then two bytes per code. */
+    private fun dtcs(sid: Int, codes: List<Int>): String =
+        frame((listOf(sid, codes.size) + codes.flatMap { listOf(it shr 8, it and 0xFF) }).joinToString(" ") { "%02X".format(it) })
+
+    /** 02 pid 00: freeze frame 0 = the values at the time P0301 was stored. */
+    private fun freeze(pid: Int): String {
+        if (!frozen) return "NO DATA"
+        val d: List<Int> = when (pid) {
+            0x00 -> listOf(0x58, 0x3A, 0x00, 0x00)              // 02 04 05 0B 0C 0D 0F
+            0x02 -> listOf(0x03, 0x01)
+            0x04 -> listOf(0xB3)
+            0x05 -> listOf(0x7C)
+            0x0B -> listOf(0x55)
+            0x0C -> listOf(0x2E, 0xE0)
+            0x0D -> listOf(0x58)
+            0x0F -> listOf(0x45)
+            else -> return "NO DATA"
+        }
+        return frame((listOf(0x42, pid, 0x00) + d).joinToString(" ") { "%02X".format(it) })
     }
 
     /** One single frame (<= 7 data bytes) or a multi-frame answer, formatted like the adapter. */

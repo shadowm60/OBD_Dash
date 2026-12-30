@@ -35,7 +35,8 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)     // a dash stays on
         val link = (application as ObdDashApp).link
         val obd = (application as ObdDashApp).obd
-        setContent { App(link, obd, problem.value, ::fixProblem) }
+        val dtcs = (application as ObdDashApp).dtcs
+        setContent { App(link, obd, dtcs, problem.value, ::fixProblem) }
         checkReady()
     }
 

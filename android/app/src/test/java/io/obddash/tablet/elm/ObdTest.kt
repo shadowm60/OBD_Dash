@@ -57,3 +57,31 @@ class ObdTest {
         assertEquals(1, s.batch(sel, 3000, 1).size)
     }
 }
+
+class DtcTest {
+    @Test
+    fun formatAndParseCan() {
+        // CAN: count byte present (even length)
+        assertEquals(listOf("P0301", "P0171"),
+            io.obddash.tablet.obd.DtcCodes.parse(intArrayOf(0x43, 0x02, 0x03, 0x01, 0x01, 0x71)))
+        assertEquals(listOf("C0035", "U0100"),
+            io.obddash.tablet.obd.DtcCodes.parse(intArrayOf(0x43, 0x40, 0x35, 0xC1, 0x00)))   // no count, odd
+        assertTrue(io.obddash.tablet.obd.DtcCodes.parse(intArrayOf(0x43, 0x00)).isEmpty())
+    }
+
+    @Test
+    fun groups() {
+        val g = io.obddash.tablet.obd.DtcCodes::group
+        assertEquals("ignition system or misfire", g("P0301"))
+        assertEquals("manufacturer specific", g("P1234"))
+        assertEquals("transmission", g("P0700"))
+        assertEquals("network", g("U0100"))
+    }
+
+    @Test
+    fun textsFromDbFile() {
+        val m = io.obddash.tablet.obd.DtcTexts.parse(
+            "[did]\n* | F190 | VIN | ascii\n[dtc]\n# c\n*     | P0100 | Mass air flow circuit |\nEngine | P1000 | x |\n")
+        assertEquals(mapOf("P0100" to "Mass air flow circuit"), m)
+    }
+}

@@ -2,6 +2,12 @@ package io.obddash.tablet.elm
 
 import io.obddash.tablet.bt.Transport
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -30,7 +36,11 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
     init {
         scope.launch {
             try {
-                for (chunk in transport.rx) splitter.feed(String(chunk, Charsets.ISO_8859_1))
+                for (chunk in transport.rx) {
+                    val t = String(chunk, Charsets.ISO_8859_1)
+                    monitorSink?.let { sink -> feedLines(t, sink) }
+                    splitter.feed(t)
+                }
             } catch (_: Exception) {
             }
             closed = true
@@ -38,11 +48,70 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
         }
     }
 
+    // ------------------------------------------------------------ monitor (ATMA)
+    @Volatile private var monitorSink: ((String) -> Unit)? = null
+    @Volatile private var monitorJob: Job? = null
+    private val lineBuf = StringBuilder()
+    val monitoring get() = monitorJob?.isActive == true
+
+    private fun feedLines(t: String, sink: (String) -> Unit) {
+        for (ch in t) when (ch) {
+            '\r', '\n', '>' -> { if (lineBuf.isNotEmpty()) sink(lineBuf.toString()); lineBuf.setLength(0) }
+            else -> if (ch.code in 0x20..0x7E) lineBuf.append(ch)
+        }
+    }
+
+    /**
+     * Raw CAN frames of the IDs matching [filter] / [mask] (ATCF / ATCM, 11-bit), like the
+     * dash's obd_elm monitor: CAF0 (no ISO-TP), CSM0 (the adapter ACKs, so a sender that
+     * nobody else ACKs keeps going), ATMA; a prompt = the adapter stopped (BUFFER FULL) and
+     * it is started again. Runs until the calling coroutine is cancelled, or any other
+     * request / command needs the adapter (it stops the monitor first).
+     */
+    suspend fun monitor(filter: Int, mask: Int, onFrame: (Int, ByteArray) -> Unit, onEvent: (String) -> Unit) {
+        lock.withLock {
+            monitorJob = currentCoroutineContext()[Job]
+            curTx = -1; curRx = -1
+            for (c in listOf("ATCAF0", "ATCSM0", "ATCF%03X".format(filter and 0x7FF), "ATCM%03X".format(mask and 0x7FF))) {
+                val r = raw(c, 2500)
+                if (!r.ok && c != "ATCSM0") throw IOException("$c refused: ${r.text}")
+            }
+            lineBuf.setLength(0)
+            monitorSink = { l -> parseMonitorLine(l)?.let { (id, d) -> onFrame(id, d) } ?: onEvent(l) }
+            try {
+                while (true) {
+                    while (prompts.tryReceive().isSuccess) { }
+                    transport.write("ATMA\r".toByteArray())
+                    prompts.receive()                    // only comes when the adapter stops by itself
+                    onEvent("restart")
+                }
+            } finally {
+                monitorSink = null
+                withContext(NonCancellable) {
+                    try {
+                        while (prompts.tryReceive().isSuccess) { }
+                        transport.write("\r".toByteArray())          // any character stops ATMA
+                        withTimeoutOrNull(1500) { prompts.receive() }
+                        raw("ATCAF1", 2500); raw("ATCSM1", 2500); raw("ATCRA", 2500)   // CRA also resets CF / CM
+                        curTx = -1; curRx = 0
+                    } catch (_: Exception) {
+                    }
+                }
+                monitorJob = null
+            }
+        }
+    }
+
+    private suspend fun stopMonitor() {
+        val j = monitorJob ?: return
+        if (j !== currentCoroutineContext()[Job]) j.cancelAndJoin()
+    }
+
     /** Sends one command (no CR needed) and waits for the prompt. */
-    suspend fun command(cmd: String, timeoutMs: Long = 2500): ElmReply = lock.withLock {
+    suspend fun command(cmd: String, timeoutMs: Long = 2500): ElmReply = stopMonitor().let { lock.withLock {
         if (cmd.trim().startsWith("AT", true)) { curTx = -1; curRx = -1 }   // console may change them
         raw(cmd, timeoutMs)
-    }
+    } }
 
     // CAN IDs the adapter uses now (-1 = unknown, rx 0 = automatic: any 7E8..7EF)
     private var curTx = -1
@@ -53,7 +122,7 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
      * requests): ATSH / ATCRA only when they change, like the dash's obd_elm.c.
      * Holds the adapter for the whole exchange, so OBD polling and Diag can share it.
      */
-    suspend fun request(tx: Int, rx: Int, hex: String, timeoutMs: Long = 2500): ElmReply = lock.withLock {
+    suspend fun request(tx: Int, rx: Int, hex: String, timeoutMs: Long = 2500): ElmReply = stopMonitor().let { lock.withLock {
         if (tx != curTx) {
             val r = raw("ATSH%03X".format(tx), 2500)
             if (!r.ok) { curTx = -1; throw IOException("ATSH refused: ${r.text}") }
@@ -65,7 +134,7 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
             curRx = rx
         }
         raw(hex, timeoutMs)
-    }
+    } }
 
     private suspend fun raw(cmd: String, timeoutMs: Long): ElmReply {
         if (closed) throw IOException("adapter not connected")
@@ -93,6 +162,14 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
     }
 
     companion object {
+        /** Monitor line "0A01A2B3C4D5E6F708" (11-bit ID + up to 8 bytes) -> (id, data), null if not a frame. */
+        fun parseMonitorLine(l: String): Pair<Int, ByteArray>? {
+            val n = l.length
+            if (n < 3 || (n - 3) % 2 != 0 || n > 3 + 16 || !l.all { it.uppercaseChar() in "0123456789ABCDEF" }) return null
+            val id = l.substring(0, 3).toInt(16)
+            return id to ByteArray((n - 3) / 2) { l.substring(3 + 2 * it, 5 + 2 * it).toInt(16).toByte() }
+        }
+
         /** Raw text before a prompt -> lines without empty ones and without the echo of cmd. */
         fun parseLines(raw: String, cmd: String): List<String> {
             val c = cmd.trim().uppercase().replace(" ", "")

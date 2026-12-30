@@ -75,6 +75,7 @@ fun DiagPage(link: Link, diag: Diag, importDb: () -> Unit) {
             if (st.busy.isNotEmpty()) DashButton("Stop", C.Danger) { diag.cancel() }
             val info = buildString {
                 if (st.busy.isNotEmpty()) append("${st.busy}...") else append(st.message)
+                if (st.session.isNotEmpty()) append("  ·  ${st.session}")
                 if (linkState !is LinkState.Ready) append("  ·  connect the adapter first (Adapter page)")
             }
             Text(info, color = C.Grey, fontSize = 15.sp, maxLines = 2)
@@ -256,7 +257,7 @@ private fun DataTab(st: DiagState, diag: Diag, ready: Boolean, kwp: Boolean) {
         if (st.live) DashButton("Stop live", C.Danger) { diag.stopLive() }
         else DashButton("Live", C.Ok, enabled = ready && req != null) { kb?.hide(); diag.live(req!!) }
         Text(when {
-            input.isNotBlank() && req == null -> "not a read request (allowed: 22 / 21 / 1A / 19 / 18 / 09 / 01 / 3E, sessions)"
+            input.isNotBlank() && req == null -> "not a read request (allowed: 22 / 21 / 1A / 19 / 18 / 09 / 01 / 3E, 10 01 / 03 / 81)"
             req != null -> "sends ${Hex.of(req)}"
             else -> ""
         }, color = C.Grey, fontSize = 14.sp)

@@ -30,8 +30,8 @@ Developer options > USB debugging on; connect USB and allow the PC.
 | 2 | OBD: supported PIDs (01 00/20/40..), polling of selected + supported PIDs (FAST / MEDIUM 500 ms / SLOW 2 s, several per request while the answer fits one frame, response count digit, fallback to 1 PID), rpm + speed gauges with animated needles, value tiles (`--` after 10 s), Select parameters (saved) | works on the tablet (owner, 2026-12-30); simulated adapter: ~54 values/s, 48 ms/request, 3 PIDs/request |
 | 3 | DTCs: MIL + count (01 01), stored / pending / permanent (03 / 07 / 0A) from every ECU, texts from `sd/db/diag/generic.txt` (bundled as an asset at build time) else the SAE J2012 group, clear (04) with confirmation, freeze frame 0 (02 02 00 + supported PIDs); one row per code and ECU with its lists (stored / pending / permanent) | built, tested on the tablet with the simulated adapter; not tried on a car yet |
 | 4 | Diag: database files (every `sd/db/diag/*.txt` bundled at build time, plus Import file), Scan ECUs / Scan + DTCs (UDS 3E 00, then KWP 10 81, as the dash), ECU page: identification (22 F1xx / KWP 1A from `[kwp_id]`), DTCs (19 02 FF / KWP 18 ..) with the status bits listed, clear (14) with confirmation, Read data (list, `F190` = 22, `01` = 21, whole requests; read-only list as the dash), Live every 0.5 s with changed bytes amber / cyan, `[field]` values of a block | built, tested on the tablet with the simulated adapter (UDS engine 7E0, KWP gearbox 7E1); not tried on a car yet |
-| 4b | Diag: session keepalive (10 03 + 3E 80), save reports | |
-| 5 | Dash tiles from a DBC (adapter monitor mode, ATMA) | |
+| 4b | Diag: session keepalive (positive 10 03 on Read data -> 3E 80 every 2 s while idle; ends on 10 01, other ECU, 10 min idle) | built, simulator-tested only |
+| 5 | Dash: DBC files (Import DBC, or `sd/db/dbc/*.dbc` bundled), Base ID (bus ID of the lowest DBC ID), adapter monitor (ATCAF0 ATCSM0 ATCF/ATCM = smallest block over the DBC's IDs, ATMA, restart on BUFFER FULL; stops by itself when OBD / Diag / console need the adapter), 3 x 3 tiles (`--` after 3 s), tap = signal + warning / alarm limits (amber / red blinking, 1 % hysteresis), layout per DBC in the dash's line format, All signals table | built, tested on the tablet with the simulated adapter and the owner's hyundai_i20_pb.dbc (~84 frames/s); not on a car |
 | 6 | Logs: parameter / CAN logs, shared as files | |
 
 ## Layout
@@ -52,6 +52,8 @@ Developer options > USB debugging on; connect USB and allow the PC.
 | `ui/ObdPage.kt`, `ui/Gauge.kt` | OBD page: gauges, tiles, parameter selection |
 | `obd/Dtc.kt`, `obd/Dtcs.kt`, `ui/DtcPage.kt` | DTC codes / texts, read / clear / freeze frame jobs, DTC page |
 | `diag/DiagDb.kt` | port of the dash's database parser (`docs/diag_db.md`): [ecu] [did] [kwp_id] [field] [dtc], decoding, read-only allow list |
+| `dash/Dbc.kt` | port of the dash's DBC parser (components/dbc): Intel / Motorola, signed, mux, ID offset |
+| `dash/Dash.kt`, `ui/DashPage.kt` | DBC files, base ID, layout + limits (SharedPreferences `dash`), monitor loop, Dash page |
 | `diag/Diag.kt`, `ui/DiagPage.kt` | Diag jobs (scan, identification, DTCs, clear, read data / live) over `Elm327.request(tx, rx, ..)` (ATSH / ATCRA only on change), Diag page |
 | `ui/` | dark sidebar layout + status line like the dash |
 

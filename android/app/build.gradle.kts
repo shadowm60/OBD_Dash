@@ -31,8 +31,8 @@ android {
 }
 
 val dbAssets = tasks.register<Sync>("dbAssets") {
-    from(rootProject.file("../sd/db/diag")) { include("*.txt") }
-    into(layout.buildDirectory.dir("generated/dbassets/db/diag"))
+    from(rootProject.file("../sd/db")) { include("diag/*.txt", "dbc/*.dbc") }
+    into(layout.buildDirectory.dir("generated/dbassets/db"))
 }
 tasks.named("preBuild") { dependsOn(dbAssets) }
 

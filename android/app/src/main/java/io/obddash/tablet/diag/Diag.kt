@@ -60,6 +60,7 @@ data class DiagState(
     val live: Boolean = false,
     val busy: String = "",
     val message: String = "",
+    val session: String = "",                       // "" = default session
 )
 
 /**
@@ -75,6 +76,8 @@ class Diag(private val context: Context, private val link: Link) {
     private val _st = MutableStateFlow(DiagState())
     val state: StateFlow<DiagState> = _st.asStateFlow()
     private var liveJob: Job? = null
+    private var keepJob: Job? = null
+    @Volatile private var lastAsk = 0L                // last request of the user / a job
     private var busyJob: Job? = null
 
     init { refreshFiles(); select(prefs.getString("file", null) ?: "generic.txt") }
@@ -124,6 +127,7 @@ class Diag(private val context: Context, private val link: Link) {
     /** One request to an ECU; waits out "response pending" (7F xx 78) by asking again. */
     private suspend fun ask(ecu: Ecu, req: ByteArray, timeoutMs: Long = 3000): Answer {
         val e = link.elm ?: return Answer(null, null, "adapter not connected")
+        lastAsk = System.currentTimeMillis()
         repeat(12) {
             val r = try { e.request(ecu.tx, ecu.rx, Hex.of(req).replace(" ", ""), timeoutMs) }
                 catch (ex: IOException) { return Answer(null, null, ex.message) }
@@ -195,6 +199,7 @@ class Diag(private val context: Context, private val link: Link) {
 
     fun openEcu(name: String?) {
         stopLive()
+        if (name != _st.value.ecu) stopSession()
         _st.update { it.copy(ecu = name, ident = emptyList(), dtcs = null, dtcMsg = "", read = null, message = "") }
     }
 
@@ -300,6 +305,9 @@ class Diag(private val context: Context, private val link: Link) {
     private suspend fun readOnce(req: ByteArray) {
         val ecu = ecuByName(_st.value.ecu) ?: return
         val a = ask(ecu, req)
+        if (req.size == 2 && req[0] == 0x10.toByte() && a.positive) {
+            if (req[1] == 0x01.toByte() || req[1] == 0x81.toByte()) stopSession() else startSession(ecu, req[1].toInt() and 0xFF)
+        }
         val head = when (req[0].toInt() and 0xFF) { 0x22 -> 3; 0x21, 0x1A, 0x09, 0x01 -> 2; 0x19 -> 2; else -> 1 }
             .coerceAtMost(req.size)
         val bytes = a.data?.let { if (it.size >= head) it.copyOfRange(head, it.size) else ByteArray(0) } ?: ByteArray(0)
@@ -310,6 +318,36 @@ class Diag(private val context: Context, private val link: Link) {
         }
         _st.update { it.copy(read = ReadResult(Hex.of(req), a, head, bytes, now, before - now,
             (prev?.count ?: 0) + 1, System.currentTimeMillis())) }
+    }
+
+    /**
+     * A non-default session (10 03) falls back after ~5 s without a request (S3): send
+     * 3E 80 (no answer wanted) every 2 s while nothing else goes out, as the dash's comsm.
+     * Ends on 10 01, another ECU, a lost adapter, or 10 min without a request.
+     */
+    private fun startSession(ecu: Ecu, type: Int) {
+        stopSession()
+        _st.update { it.copy(session = "session %02X open on ${ecu.name} (tester present every 2 s)".format(type)) }
+        link.say("Diag: session %02X on ${ecu.name}, keepalive on".format(type))
+        keepJob = scope.launch {
+            val since = System.currentTimeMillis()
+            while (isActive) {
+                delay(500)
+                val e = link.elm ?: break
+                val now = System.currentTimeMillis()
+                if (now - maxOf(lastAsk, since) > 10 * 60_000L) { link.say("Diag: session keepalive ended (10 min idle)"); break }
+                if (now - lastAsk >= 2000 && _st.value.busy.isEmpty() && !_st.value.live) {
+                    try { e.request(ecu.tx, ecu.rx, "3E80", 600) } catch (_: IOException) { if (e.closed) break }
+                    lastAsk = System.currentTimeMillis()
+                }
+            }
+            _st.update { it.copy(session = "") }
+        }
+    }
+
+    private fun stopSession() {
+        keepJob?.cancel(); keepJob = null
+        _st.update { it.copy(session = "") }
     }
 
     fun fieldsOf(req: ByteArray): List<Field> {

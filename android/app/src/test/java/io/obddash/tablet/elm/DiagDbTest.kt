@@ -71,3 +71,48 @@ class DiagDbTest {
         assertFalse(readRequestOk(Hex.parse("14FFFFFF")!!))      // clear: only via the button
     }
 }
+
+class DbcTest {
+    private val dbc = """
+        BO_ 512 BASE0: 8 ECU
+         SG_ RPM : 0|16@1+ (1,0) [0|8000] "rpm" X
+         SG_ CLT : 16|8@1- (1,-40) [-40|150] "C" X
+        BO_ 513 MOT: 8 ECU
+         SG_ BigEnd : 7|16@0+ (0.1,0) [0|6553.5] "V" X
+         SG_ Mux M : 16|8@1+ (1,0) [0|255] "" X
+         SG_ A m0 : 24|8@1+ (1,0) [0|255] "" X
+         SG_ B m1 : 24|8@1+ (2,0) [0|510] "" X
+        BO_ 2364540158 EXT: 8 ECU
+         SG_ X : 0|8@1+ (1,0) [0|255] "" X
+    """.trimIndent()
+
+    @Test
+    fun intelMotorolaSignedMux() {
+        val d = io.obddash.tablet.dash.Dbc.parse(dbc)
+        assertEquals(3, d.messages.size); assertEquals(0, d.skipped)
+        assertTrue(d.messages[2].ext)
+        d.decode(512, false, byteArrayOf(0x10, 0x27, 0xF6.toByte(), 0, 0, 0, 0, 0), 1)
+        assertEquals(10000.0, d.find("RPM")!!.value, 1e-9)
+        assertEquals(-50.0, d.find("CLT")!!.value, 1e-9)                 // F6 = -10 signed, -40 offset
+        d.decode(513, false, byteArrayOf(0x01, 0x02, 0x01, 0x05, 0, 0, 0, 0), 2)
+        assertEquals(25.8, d.find("BigEnd")!!.value, 1e-9)               // 0x0102 * 0.1
+        assertEquals(10.0, d.find("B")!!.value, 1e-9)                    // mux 1: B = 5 * 2
+        assertEquals(0L, d.find("A")!!.timeMs)                           // mux 0 signal not decoded
+    }
+
+    @Test
+    fun baseOffsetAndOwnersDbcShape() {
+        val d = io.obddash.tablet.dash.Dbc.parse(dbc)
+        assertEquals(512, d.baseId)
+        d.idOffset = 0x600 - 512                                          // rusEFI base moved to 0x600
+        assertTrue(d.decode(0x600, false, ByteArray(8), 1) != null)
+        assertTrue(d.decode(512, false, ByteArray(8), 1) == null)
+    }
+
+    @Test
+    fun monitorLines() {
+        val (id, b) = io.obddash.tablet.elm.Elm327.parseMonitorLine("0A01A2B3C")!!
+        assertEquals(0x0A0, id); assertEquals(3, b.size)
+        assertTrue(io.obddash.tablet.elm.Elm327.parseMonitorLine("BUFFER FULL") == null)
+    }
+}

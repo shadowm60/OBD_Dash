@@ -1,6 +1,11 @@
 package io.obddash.tablet.bt
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
  * A simulated ELM327 with one engine ECU, for trying the app without an adapter
@@ -21,6 +26,9 @@ class SimTransport : BaseTransport() {
     private var rxId = 0                    // ATCRA (0 = automatic)
     private val engineDtcs = mutableListOf(0x030100 to 0x2F, 0x017100 to 0x08)   // UDS: P0301 failed+confirmed, P0171 confirmed
     private var gearDtcs = true
+    private val simScope = CoroutineScope(Dispatchers.Default)
+    private var monitorJob: Job? = null
+    private var cf = 0; private var cm = 0                  // ATCF / ATCM
 
     override suspend fun open() {
         delay(300)
@@ -28,7 +36,12 @@ class SimTransport : BaseTransport() {
     }
 
     override suspend fun write(data: ByteArray) {
+        if (monitorJob != null) {                        // any character stops ATMA
+            monitorJob?.cancel(); monitorJob = null
+            rxChannel.trySend("\r>".toByteArray()); return
+        }
         val cmd = String(data, Charsets.US_ASCII).trim().uppercase().replace(" ", "")
+        if (cmd == "ATMA") { monitor(); return }
         delay(if (cmd.startsWith("AT")) 20 else 45)
         val out = StringBuilder()
         if (echo) out.append(cmd).append('\r')
@@ -48,6 +61,9 @@ class SimTransport : BaseTransport() {
         c == "ATH1" -> { headers = true; "OK" }
         c == "ATS0" -> { spaces = false; "OK" }
         c == "ATS1" -> { spaces = true; "OK" }
+        c.startsWith("ATCF") -> { cf = c.substring(4).toIntOrNull(16) ?: 0; "OK" }
+        c.startsWith("ATCM") -> { cm = c.substring(4).toIntOrNull(16) ?: 0; "OK" }
+        c == "ATCRA" || c == "ATAR" -> { rxId = 0; cf = 0; cm = 0; "OK" }
         c.startsWith("ATSH") -> { tx = c.substring(4).toIntOrNull(16) ?: tx; "OK" }
         c == "ATCRA" -> { rxId = 0; "OK" }
         c.startsWith("ATCRA") -> { rxId = c.substring(5).toIntOrNull(16) ?: 0; "OK" }
@@ -95,6 +111,35 @@ class SimTransport : BaseTransport() {
             0x1F -> { val t = s.toInt(); listOf(t shr 8 and 0xFF, t and 0xFF) }
             0x42 -> listOf(0x31, 0x38)
             else -> null
+        }
+    }
+
+    /**
+     * ATMA: broadcast frames like a Hyundai i20 PB (IDs of the owner's hyundai_i20_pb.dbc:
+     * 0A0 load / coolant / rpm / speed / throttle, 329 engine temp, 545 battery), ~100 frames/s,
+     * filtered by ATCF / ATCM.
+     */
+    private fun monitor() {
+        monitorJob = simScope.launch {
+            var n = 0
+            while (isActive) {
+                val s = (System.currentTimeMillis() - t0) / 1000.0
+                val wave = (kotlin.math.sin(s / 3.0) + 1) / 2
+                val rpm = ((800 + wave * 5200) * 4).toInt()
+                val frames = listOf(
+                    0x0A0 to listOf((wave * 255).toInt(), (40 + minOf(90.0, s / 2)).toInt() + 40 - 40, rpm and 0xFF, rpm shr 8,
+                        (wave * 120).toInt(), (wave * 255).toInt(), 0, 0),
+                    0x329 to listOf(0, ((88 + 48) / 0.75).toInt(), 0, 0, 0, 0, 0, 0),
+                    0x545 to listOf(0, 0, 0, 138 + (wave * 6).toInt(), 0, 0, 0, 0),
+                    0x7A0 to listOf(1, 2, 3, 4, 5, 6, 7, 8),                      // not in the DBC
+                )
+                val (id, d) = frames[if (n % 10 == 0) 1 + (n / 10) % 3 else 0]
+                n++
+                if ((id and cm) == (cf and cm)) {
+                    rxChannel.trySend(("%03X".format(id) + d.joinToString("") { "%02X".format(it) } + "\r").toByteArray())
+                }
+                delay(10)
+            }
         }
     }
 
@@ -188,6 +233,7 @@ class SimTransport : BaseTransport() {
     }
 
     override fun close() {
+        monitorJob?.cancel()
         rxChannel.close()
     }
 }

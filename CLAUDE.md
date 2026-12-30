@@ -487,10 +487,13 @@ parameters) works (owner). Step 3 (DTCs: 03 / 07 / 0A, clear 04, freeze frame 02
 tested on the tablet with the simulated adapter only, not on a car yet. Step 4 (Diag: db files from
 sd/db/diag bundled + Import, scan, identification, DTCs, clear, Read data / Live, [field] values)
 built, simulator-tested on the tablet; not on a car. The owner's untracked sd/db/diag files get
-bundled into the APK (local build only).
+bundled into the APK (local build only). Step 5 (Dash: DBC + adapter ATMA monitor, tiles with
+limits) and the 4b session keepalive built, simulator-tested; not on a car.
 Tablet over adb: `~/Android/Sdk/platform-tools/adb` (device HPV35VEF), install
 `android/app/build/outputs/apk/debug/app-debug.apk`; the owner may have the real adapter connected:
-don't start polling on it without asking. Next: step 4b (session keepalive, reports) or 5 Dash. Steps table in android/README.md.
+don't start polling on it without asking. The owner may be using the tablet while you test: an
+install restarts the app and drops their adapter connection, so ask first. Next: step 6 Logs
+(parameter / CAN logs, DTC / scan reports, shared as files). Steps table in android/README.md.
 
 **E. Hardware extension (2026-12-30, research only, docs/hw_extension.md)**: no free GPIO on
 a connector except GPIO6 on the 7" (J8); RS485 (5" 43/44, 7" 15/16) is the proposed link to an

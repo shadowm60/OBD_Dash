@@ -29,6 +29,10 @@ class MainActivity : ComponentActivity() {
         if (uri != null) (application as ObdDashApp).diag.import(uri)
     }
 
+    private val pickDbc = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) (application as ObdDashApp).dash.import(uri)
+    }
+
     private val needed: Array<String>
         get() = if (Build.VERSION.SDK_INT >= 31)
             arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
@@ -41,7 +45,8 @@ class MainActivity : ComponentActivity() {
         val obd = (application as ObdDashApp).obd
         val dtcs = (application as ObdDashApp).dtcs
         val diag = (application as ObdDashApp).diag
-        setContent { App(link, obd, dtcs, diag, { pickDb.launch(arrayOf("text/*", "application/octet-stream")) }, problem.value, ::fixProblem) }
+        setContent { App(link, obd, dtcs, diag, { pickDb.launch(arrayOf("text/*", "application/octet-stream")) },
+            (application as ObdDashApp).dash, { pickDbc.launch(arrayOf("*/*")) }, problem.value, ::fixProblem) }
         checkReady()
     }
 

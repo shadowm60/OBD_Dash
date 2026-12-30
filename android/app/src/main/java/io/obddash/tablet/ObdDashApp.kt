@@ -5,9 +5,12 @@ import android.app.Application
 class ObdDashApp : Application() {
     lateinit var link: Link
         private set
+    lateinit var obd: io.obddash.tablet.obd.Obd
+        private set
 
     override fun onCreate() {
         super.onCreate()
         link = Link(this)
+        obd = io.obddash.tablet.obd.Obd(this, link)
     }
 }

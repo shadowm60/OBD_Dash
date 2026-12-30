@@ -481,9 +481,12 @@ Hyundai/Kia (Kefico/Bosch) ECUs return packed live blocks: KWP `21 01` / `21 02`
 **F. Android tablet app (2026-12-30, `android/`, owner: Lenovo Tab M10 FHD, Android 10)**:
 same functions over an ELM327 (BLE + Classic SPP). Kotlin + Compose, AGP 9.5.3 / Gradle 9.6 /
 Kotlin 2.2.10 (as the owner's HelloCounter), minSdk 29, JAVA_HOME=/opt/android-studio/jbr.
-Step 1 built + emulator-tested (AVD Medium_Phone_API_37.0, headless, simulated adapter):
-Adapter page scan / connect / set-up / console. Real adapter + tablet not tried yet. Next: step 2
-OBD live data (PIDs + gauges), then DTCs, Diag (owner's order). Steps table in android/README.md.
+Step 1 (Adapter page scan / connect / set-up / console) tested OK on the tablet with the Vgate over
+BLE (2026-12-30). Step 2 (OBD page: supported PIDs, polling, rpm / speed gauges, tiles, Select
+parameters) built and tested on the tablet with the simulated adapter only, not on a car yet.
+Tablet over adb: `~/Android/Sdk/platform-tools/adb` (device HPV35VEF), install
+`android/app/build/outputs/apk/debug/app-debug.apk`; the owner may have the real adapter connected:
+don't start polling on it without asking. Next: step 3 DTCs, then Diag. Steps table in android/README.md.
 
 **E. Hardware extension (2026-12-30, research only, docs/hw_extension.md)**: no free GPIO on
 a connector except GPIO6 on the 7" (J8); RS485 (5" 43/44, 7" 15/16) is the proposed link to an

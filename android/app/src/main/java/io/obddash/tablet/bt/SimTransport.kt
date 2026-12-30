@@ -41,28 +41,43 @@ class SimTransport : BaseTransport() {
         c == "ATS0" -> { spaces = false; "OK" }
         c == "ATS1" -> { spaces = true; "OK" }
         c.startsWith("AT") -> "OK"
-        c.startsWith("01") && c.length >= 4 -> obd01(c.substring(2, 4).toInt(16))
+        c.startsWith("01") && c.length >= 4 -> obd01(c)
         c == "0902" -> frame("49 02 01 4B 4D 48 42 54 35 31 44 50 43 55 30 30 30 30 30 31")
         c.all { it in "0123456789ABCDEF" } -> "NO DATA"
         else -> "?"
     }
 
-    private fun obd01(pid: Int): String {
+    /** "010C0D" or with a response count digit "010C0D1": up to 6 PIDs, one answer. */
+    private fun obd01(c: String): String {
+        val hex = if (c.length % 2 == 1) c.dropLast(1) else c
+        val pids = (2 until hex.length step 2).map { hex.substring(it, it + 2).toInt(16) }
+        if (pids.size > 6) return "?"
+        val out = mutableListOf(0x41)
+        for (p in pids) data(p)?.let { out += p; out += it }
+        if (out.size == 1) return "NO DATA"
+        return frame(out.joinToString(" ") { "%02X".format(it) })
+    }
+
+    private fun data(pid: Int): List<Int>? {
         val s = (System.currentTimeMillis() - t0) / 1000.0
         val wave = (kotlin.math.sin(s / 3.0) + 1) / 2          // 0..1, ~19 s period
-        val data: List<Int> = when (pid) {
-            0x00 -> listOf(0xBE, 0x3F, 0xA8, 0x13)
+        return when (pid) {
+            0x00 -> listOf(0x1C, 0x3E, 0x80, 0x03)
+            0x20 -> listOf(0x00, 0x00, 0x00, 0x01)
+            0x40 -> listOf(0x40, 0x00, 0x00, 0x00)
             0x04 -> listOf((wave * 255).toInt())
             0x05 -> listOf((40 + minOf(90.0, s / 2)).toInt())
+            0x06 -> listOf(128 + (kotlin.math.sin(s) * 10).toInt())
             0x0B -> listOf(30 + (wave * 70).toInt())
             0x0C -> { val r = ((800 + wave * 5200) * 4).toInt(); listOf(r shr 8, r and 0xFF) }
             0x0D -> listOf((wave * 120).toInt())
+            0x0E -> listOf(128 + (wave * 60).toInt())
             0x0F -> listOf(65)
             0x11 -> listOf((wave * 255).toInt())
+            0x1F -> { val t = s.toInt(); listOf(t shr 8 and 0xFF, t and 0xFF) }
             0x42 -> listOf(0x31, 0x38)
-            else -> return "NO DATA"
+            else -> null
         }
-        return frame((listOf(0x41, pid) + data).joinToString(" ") { "%02X".format(it) })
     }
 
     /** One single frame (<= 7 data bytes) or a multi-frame answer, formatted like the adapter. */

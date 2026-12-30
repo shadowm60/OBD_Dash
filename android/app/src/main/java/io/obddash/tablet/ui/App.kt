@@ -89,12 +89,14 @@ private fun Sidebar(current: Page, onSelect: (Page) -> Unit) {
 @Composable
 private fun StatusLine(link: Link) {
     val st by link.state.collectAsState()
-    val (dot, text) = when (val s = st) {
+    val proto by link.protocol.collectAsState()
+    val (dot, text0) = when (val s = st) {
         LinkState.Idle -> C.Grey to "Adapter: not connected"
         is LinkState.Connecting -> C.Warn to "Adapter: connecting ${s.what}..."
         is LinkState.Ready -> C.Ok to "Adapter: ${s.what}  -  ${s.elm}${if (s.detail.isNotEmpty()) "  (${s.detail})" else ""}"
         is LinkState.Failed -> C.Danger to "Adapter: ${s.why}"
     }
+    val text = if (st is LinkState.Ready && proto.isNotEmpty()) "$text0  -  $proto" else text0
     Row(Modifier.fillMaxWidth().panel().padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(12.dp).height(12.dp).clip(RoundedCornerShape(6.dp)).background(dot))

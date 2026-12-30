@@ -1,6 +1,11 @@
 package io.obddash.tablet
 
 import android.app.Application
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 class ObdDashApp : Application() {
     lateinit var link: Link
@@ -24,5 +29,16 @@ class ObdDashApp : Application() {
         diag = io.obddash.tablet.diag.Diag(this, link)
         dash = io.obddash.tablet.dash.Dash(this, link)
         logger = io.obddash.tablet.logs.Logger(this, link, obd)
+        // background running (RunService) while OBD polls or the Dash monitors
+        val scope = kotlinx.coroutines.MainScope()
+        scope.launch {
+            combine(obd.running, dash.state.map { it.running }.distinctUntilChanged(), logger.state.map { it.parFile.isNotEmpty() || it.canFile.isNotEmpty() }.distinctUntilChanged()) { o, d, l ->
+                if (!o && !d) null else listOfNotNull(if (o) "OBD polling" else null, if (d) "Dash monitor" else null,
+                    if (l) "logging to files" else null).joinToString(", ") + " (tap to open)"
+            }.distinctUntilChanged().drop(1).collect { text ->              // drop(1): nothing runs at start
+                RunService.update(this@ObdDashApp, text)
+                link.say(if (text == null) "background running: off" else "background running: on ($text)")
+            }
+        }
     }
 }

@@ -56,7 +56,7 @@ object DtcCodes {
 
     /** ECU name from the answer header (ISO 15765-4 legislated addresses). */
     fun ecuName(header: String): String = when (header) {
-        "7E8" -> "Engine"; "7E9" -> "Transmission"
+        "7E8", "18DAF110", "10" -> "Engine"; "7E9", "18DAF118", "18" -> "Transmission"
         else -> "ECU $header"
     }
 }

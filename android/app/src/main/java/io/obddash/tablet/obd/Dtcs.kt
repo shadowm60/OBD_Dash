@@ -51,7 +51,7 @@ class Dtcs(context: Context, private val link: Link) {
     /** Request -> payloads per sender (empty on NO DATA). */
     private suspend fun ask(cmd: String, timeoutMs: Long = 5000): Map<String, IntArray> {
         val e = link.elm ?: throw IOException("adapter not connected")
-        return CanText.messages(e.request(0x7DF, 0, cmd, timeoutMs).lines)
+        return CanText.messages(e.request(0x7DF, 0, cmd, timeoutMs).lines, e.protocol)
     }
 
     fun read() = job("reading") { readNow() }

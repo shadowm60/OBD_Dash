@@ -126,6 +126,10 @@ class Obd(context: Context, private val link: Link) {
         var supported = emptySet<Int>()
         while (supported.isEmpty()) {
             supported = discover(e)
+            if (supported.isEmpty() && link.autoProtocol && !e.protocolFound) {
+                phase("searching the protocol")
+                if (link.search(e)) { supported = discover(e) }
+            }
             if (supported.isEmpty()) {
                 phase("no answer to 01 00 (ignition on?), retrying")
                 delay(2000)
@@ -133,11 +137,13 @@ class Obd(context: Context, private val link: Link) {
             if (e.closed) return
         }
         _status.update { it.copy(supported = supported) }
-        link.say("OBD: ${supported.size} PIDs supported")
+        val proto = e.protocol
+        link.say("OBD: ${supported.size} PIDs supported${proto?.let { " on ${it.name}" } ?: ""}")
 
         val sched = Scheduler()
-        var maxPids = 6
-        var countDigit = true          // "010C0D1": answer after the first frame, no waiting
+        // several PIDs per request only over CAN (ISO 15765-4); K-line / J1850: one at a time
+        var maxPids = if (proto == null || proto.can) 6 else 1
+        var countDigit = proto == null || proto.can          // "010C0D1": answer after the first frame, no waiting
         var quiet = 0
         var reqs = 0; var reqMs = 0L; var nvals = 0; var npids = 0
         var tick = System.currentTimeMillis()
@@ -185,7 +191,7 @@ class Obd(context: Context, private val link: Link) {
             }
             reqs++; reqMs += r.ms; npids += batch.size
             val got = HashMap<Int, IntArray>()
-            for (payload in CanText.messages(r.lines).values) got += Pids.splitAnswer(payload)
+            for (payload in CanText.messages(r.lines, proto).values) got += Pids.splitAnswer(payload)
             if (got.isEmpty()) {
                 if (batch.size > 1) {
                     maxPids = 1
@@ -222,7 +228,7 @@ class Obd(context: Context, private val link: Link) {
         while (base <= 0xC0) {
             val r = try { e.request(0x7DF, 0, "01%02X".format(base), 5000) } catch (_: IOException) { break }
             var any = false
-            for (payload in CanText.messages(r.lines).values) {
+            for (payload in CanText.messages(r.lines, e.protocol).values) {
                 val d = Pids.splitAnswer(payload)[base] ?: continue
                 s += Pids.bitmap(base, d); any = true
             }

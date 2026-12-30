@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.first
 import java.io.IOException
 
 /** One adapter answer: the text lines before the '>' prompt, and how long it took. */
@@ -35,6 +36,27 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
     /** Why the link closed, if the transport said (e.g. BLE status). */
     @Volatile var closeReason: String? = null
         private set
+    /** Protocol set with ATSP (null = not chosen yet). */
+    @Volatile var protocol: Protocol? = null
+        private set
+    /** True when an ECU answered 01 00 on [protocol] (false: chosen as fallback, nothing answered). */
+    @Volatile var protocolFound = false
+
+    // protocol search: other callers wait until it is over (the search changes ATSP)
+    @Volatile private var searchOwner: Job? = null
+    private val searchIdle = kotlinx.coroutines.flow.MutableStateFlow(true)
+
+    /** Runs [block] as the protocol search: requests from other coroutines wait for it. */
+    suspend fun <T> searching(block: suspend () -> T): T {
+        waitSearch()
+        searchOwner = currentCoroutineContext()[Job]; searchIdle.value = false
+        try { return block() } finally { searchOwner = null; searchIdle.value = true }
+    }
+
+    private suspend fun waitSearch() {
+        val o = searchOwner ?: return
+        if (o !== currentCoroutineContext()[Job]) searchIdle.first { it }
+    }
 
     init {
         scope.launch {
@@ -73,6 +95,8 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
      * request / command needs the adapter (it stops the monitor first).
      */
     suspend fun monitor(filter: Int, mask: Int, onFrame: (Int, ByteArray) -> Unit, onEvent: (String) -> Unit) {
+        waitSearch()
+        protocol?.let { if (!it.can11) throw IOException("the CAN monitor needs a car with 11-bit CAN (now: ${it.name})") }
         lock.withLock {
             monitorJob = currentCoroutineContext()[Job]
             curTx = -1; curRx = -1
@@ -112,8 +136,10 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
     }
 
     /** Sends one command (no CR needed) and waits for the prompt. */
-    suspend fun command(cmd: String, timeoutMs: Long = 2500): ElmReply = stopMonitor().let { lock.withLock {
+    suspend fun command(cmd: String, timeoutMs: Long = 2500): ElmReply = waitSearch().let { stopMonitor() }.let { lock.withLock {
         if (cmd.trim().startsWith("AT", true)) { curTx = -1; curRx = -1 }   // console may change them
+        val c = cmd.trim().uppercase().replace(" ", "")
+        if (c.length == 5 && c.startsWith("ATSP")) Protocols[c[4]]?.let { protocol = it; protocolFound = false }
         raw(cmd, timeoutMs)
     } }
 
@@ -122,6 +148,7 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
 
     private fun tapAnswer(lines: List<String>) {
         val t = tap ?: return
+        if (protocol?.can11 == false) return
         for (l0 in lines) {
             val l = l0.replace(" ", "")
             if (l.length < 5 || l.length % 2 == 0 || !l.all { it.uppercaseChar() in "0123456789ABCDEF" }) continue
@@ -138,7 +165,13 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
      * requests): ATSH / ATCRA only when they change, like the dash's obd_elm.c.
      * Holds the adapter for the whole exchange, so OBD polling and Diag can share it.
      */
-    suspend fun request(tx: Int, rx: Int, hex: String, timeoutMs: Long = 2500): ElmReply = stopMonitor().let { lock.withLock {
+    suspend fun request(tx: Int, rx: Int, hex: String, timeoutMs: Long = 2500): ElmReply = waitSearch().let { stopMonitor() }.let { lock.withLock {
+        val p = protocol
+        if (p != null && !p.can11) {
+            // K-line / J1850 / 29-bit CAN: only the adapter's default functional header (OBD services)
+            if (tx != 0x7DF) throw IOException("ECU requests need a car with 11-bit CAN (now: ${p.name})")
+            return@withLock raw(hex, timeoutMs)
+        }
         if (tx != curTx) {
             val r = raw("ATSH%03X".format(tx), 2500)
             if (!r.ok) { curTx = -1; throw IOException("ATSH refused: ${r.text}") }
@@ -171,15 +204,38 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
         return ElmReply(cmd.trim(), parseLines(raw, cmd), System.currentTimeMillis() - t0)
     }
 
-    /** The dash's set-up (obd_elm.c): reset, no echo / linefeeds / spaces, headers on, CAN 11/500. */
-    suspend fun setup(protocol: String = "6", log: (ElmReply) -> Unit = {}): String {
+    /** The dash's set-up (obd_elm.c): reset, no echo / linefeeds / spaces, headers on. Protocol: [useProtocol]. */
+    suspend fun setup(log: (ElmReply) -> Unit = {}): String {
         val id = command("ATZ", 4000).also(log)
-        for (c in listOf("ATE0", "ATL0", "ATS0", "ATH1", "ATAT1", "ATSP$protocol")) {
+        for (c in listOf("ATE0", "ATL0", "ATS0", "ATH1", "ATAT1")) {
             val r = command(c).also(log)
             if (!r.ok) throw IOException("$c refused: ${r.text}")
         }
-        curTx = 0x7DF; curRx = 0                    // ATSP / ATZ defaults
         return id.lines.lastOrNull { it.startsWith("ELM") } ?: id.text
+    }
+
+    /** ATSP: fixed protocol (no automatic search by the adapter). */
+    suspend fun useProtocol(p: Protocol, log: (ElmReply) -> Unit = {}) = stopMonitor().let { lock.withLock {
+        val r = raw("ATSP${p.id}", 2500).also(log)
+        if (!r.ok) throw IOException("ATSP${p.id} refused: ${r.text}")
+        protocol = p; protocolFound = false
+        curTx = 0x7DF; curRx = 0                    // ATSP defaults
+    } }
+
+    /**
+     * Sets [p] and asks 01 00: true when an ECU answers. The first request on a protocol
+     * also does the bus init (K-line: 5 baud / fast init), so it gets [Protocol.searchMs].
+     */
+    suspend fun probe(p: Protocol, log: (ElmReply) -> Unit = {}): Boolean {
+        useProtocol(p, log)
+        val r = try { request(0x7DF, 0, "0100", p.searchMs) } catch (e: IOException) {
+            if (closed) throw e
+            log(ElmReply("0100", listOf(e.message ?: "no answer"), p.searchMs)); return false
+        }
+        log(r)
+        val ok = io.obddash.tablet.obd.CanText.messages(r.lines, p).values.any { it.size >= 2 && it[0] == 0x41 && it[1] == 0x00 }
+        protocolFound = ok
+        return ok
     }
 
     companion object {

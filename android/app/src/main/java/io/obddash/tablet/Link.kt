@@ -13,6 +13,7 @@ import io.obddash.tablet.bt.SimTransport
 import io.obddash.tablet.bt.Transport
 import io.obddash.tablet.elm.Elm327
 import io.obddash.tablet.elm.ElmReply
+import io.obddash.tablet.elm.Protocols
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,6 +52,13 @@ class Link(private val context: Context) {
     val devices: StateFlow<List<Found>> = _devices.asStateFlow()
     private val _scanning = MutableStateFlow(false)
     val scanning: StateFlow<Boolean> = _scanning.asStateFlow()
+    private val _protocol = MutableStateFlow("")
+    /** Protocol in use / search state, for the status line. */
+    val protocol: StateFlow<String> = _protocol.asStateFlow()
+    private val _protoSetting = MutableStateFlow(prefs.getString("proto", "A")!!)
+    /** "A" = automatic search, else the ATSP digit. */
+    val protoSetting: StateFlow<String> = _protoSetting.asStateFlow()
+    val autoProtocol get() = _protoSetting.value == "A"
     private val _console = MutableStateFlow<List<String>>(emptyList())
     val console: StateFlow<List<String>> = _console.asStateFlow()
 
@@ -111,7 +119,8 @@ class Link(private val context: Context) {
         }
     }
 
-    fun connectSimulator() = open(SimTransport()) {}
+    /** Simulated adapter; the car's protocol from setting "sim_proto" (ATSP digit, default 6), for testing the search. */
+    fun connectSimulator() = open(SimTransport(prefs.getString("sim_proto", "6")!!.first())) {}
 
     private fun open(t: Transport, onOk: () -> Unit) {
         stopScan()
@@ -128,11 +137,24 @@ class Link(private val context: Context) {
                 elm = e
                 val id = e.setup { say(fmt(it)) }
                 if (transport !== t) { t.close(); return@launch }
+                val fixed = Protocols[_protoSetting.value[0]]
+                if (fixed != null) {
+                    e.useProtocol(fixed) { say(fmt(it)) }
+                    e.protocolFound = true
+                    _protocol.value = fixed.name
+                    say("protocol: ${fixed.label} (fixed in the settings)")
+                }
                 val detail = (t as? BleTransport)?.info ?: ""
                 _state.value = LinkState.Ready(t.title, id, detail)
                 say("ready: $id${if (detail.isNotEmpty()) " ($detail)" else ""}")
                 onOk()
                 watch(e)
+                if (fixed == null) scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    try { search(e) } catch (ex: Exception) {
+                        if (ex is kotlinx.coroutines.CancellationException) throw ex
+                        say("protocol search stopped: ${ex.message}")
+                    }
+                }
             } catch (ex: Exception) {
                 t.close()
                 if (ex is kotlinx.coroutines.CancellationException) throw ex
@@ -145,11 +167,55 @@ class Link(private val context: Context) {
         }
     }
 
+    fun setProtocolSetting(v: String) {
+        prefs.edit().putString("proto", v).apply()
+        _protoSetting.value = v
+        val e = elm ?: return
+        val p = Protocols[v[0]]
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try {
+                if (p != null) {
+                    e.useProtocol(p) { say(fmt(it)) }; e.protocolFound = true
+                    _protocol.value = p.name; say("protocol: ${p.label} (fixed in the settings)")
+                } else search(e)
+            } catch (ex: Exception) {
+                if (ex is kotlinx.coroutines.CancellationException) throw ex
+                say("protocol: ${ex.message}")
+            }
+        }
+    }
+
+    /**
+     * Tries the protocols in [Protocols.searchOrder] (the last one that worked first) with
+     * 01 00 until an ECU answers. Nothing answers (ignition off): the last / CAN 11/500 stays
+     * set and OBD Start searches again. Every attempt goes into the event log.
+     */
+    suspend fun search(e: Elm327): Boolean = e.searching {
+        val last = prefs.getString("lastProto", null)?.firstOrNull()
+        val t0 = System.currentTimeMillis()
+        for (p in Protocols.searchOrder(last)) {
+            if (e.closed) break
+            _protocol.value = "searching: ${p.name}"
+            say("protocol search: trying ${p.label}")
+            if (e.probe(p) { say(fmt(it)) }) {
+                prefs.edit().putString("lastProto", p.id.toString()).apply()
+                _protocol.value = p.name
+                say("protocol: ${p.label} (ECU answered, search took ${(System.currentTimeMillis() - t0) / 1000} s)")
+                return@searching true
+            }
+        }
+        val fb = Protocols[last ?: '6'] ?: Protocols.all[0]
+        if (!e.closed) e.useProtocol(fb) { say(fmt(it)) }
+        _protocol.value = "no ECU answered (ignition on?)"
+        say("protocol search: no ECU answered on any protocol (ignition on?); ${fb.label} set for now, OBD Start searches again")
+        false
+    }
+
     /** Notices a lost connection. */
     private fun watch(e: Elm327) = scope.launch {
         while (!e.closed) delay(500)
         if (elm === e) {
-            elm = null; transport = null
+            elm = null; transport = null; _protocol.value = ""
             _state.value = LinkState.Failed("connection lost")
             say("connection lost${e.closeReason?.let { ": $it" } ?: ""}")
         }
@@ -161,6 +227,7 @@ class Link(private val context: Context) {
         transport?.close()
         transport = null
         elm = null
+        _protocol.value = ""
         if (_state.value !is LinkState.Failed) _state.value = LinkState.Idle
     }
 

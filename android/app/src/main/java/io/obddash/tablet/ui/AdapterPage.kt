@@ -1,5 +1,10 @@
 package io.obddash.tablet.ui
 
+import io.obddash.tablet.elm.Protocols
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.remember
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -77,11 +82,28 @@ private fun DevicePanel(link: Link, problem: String?, fixProblem: () -> Unit, mo
             }
         }
         DashButton("Simulated adapter (no Bluetooth)", enabled = !busy) { link.connectSimulator() }
+        ProtocolPicker(link)
         Text(if (scanning) "Scanning (Classic + BLE)..." else "Devices: tap to connect", color = C.Grey, fontSize = 14.sp)
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             items(devices, key = { it.key }) { d -> DeviceRow(d, enabled = problem == null && !busy) {
                 link.connect(d.kind, d.address, d.name)
             } }
+        }
+    }
+}
+
+/** Protocol: automatic search (default) or one fixed protocol. */
+@Composable
+private fun ProtocolPicker(link: Link) {
+    val sel by link.protoSetting.collectAsState()
+    var open by remember { mutableStateOf(false) }
+    val label = Protocols[sel[0]]?.label ?: "Auto: CAN 500 > K-line > J1850 > CAN 250"
+    Box {
+        DashButton("Protocol: $label") { open = true }
+        DropdownMenu(open, { open = false }) {
+            DropdownMenuItem({ Text("Auto: CAN 500 > K-line > J1850 > CAN 250 (last working first)") },
+                { open = false; link.setProtocolSetting("A") })
+            for (p in Protocols.all) DropdownMenuItem({ Text(p.label) }, { open = false; link.setProtocolSetting(p.id.toString()) })
         }
     }
 }

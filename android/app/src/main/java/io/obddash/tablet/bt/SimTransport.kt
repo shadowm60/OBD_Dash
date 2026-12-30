@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
  * (also in the emulator, which has no Bluetooth). Answers like a v2.3 adapter with
  * ATE0 ATS0 ATH1: "7E8 06 41 0C 1A F8".
  */
-class SimTransport : BaseTransport() {
+class SimTransport(private val carProto: Char = '6') : BaseTransport() {
     override val title = "Simulated adapter"
     private var headers = true
     private var echo = true
@@ -29,6 +29,9 @@ class SimTransport : BaseTransport() {
     private val simScope = CoroutineScope(Dispatchers.Default)
     private var monitorJob: Job? = null
     private var cf = 0; private var cm = 0                  // ATCF / ATCM
+    private var sp = '0'                                    // ATSP (0 = auto: the car's protocol)
+    private var busInit = false                             // K-line: first request does the init
+    private val kline get() = carProto in '1'..'5'
 
     override suspend fun open() {
         delay(300)
@@ -42,19 +45,36 @@ class SimTransport : BaseTransport() {
         }
         val cmd = String(data, Charsets.US_ASCII).trim().uppercase().replace(" ", "")
         if (cmd == "ATMA") { monitor(); return }
-        delay(if (cmd.startsWith("AT")) 20 else 45)
+        delay(if (cmd.startsWith("AT")) 20 else if (kline) 90 else 45)
         val out = StringBuilder()
         if (echo) out.append(cmd).append('\r')
-        out.append(answer(cmd)).append("\r\r>")
+        out.append(wrongProtocol(cmd) ?: answer(cmd)).append("\r\r>")
         rxChannel.trySend(out.toString().toByteArray(Charsets.US_ASCII))
     }
 
+    /** A request on a protocol the simulated car doesn't use: what a real adapter answers. */
+    private suspend fun wrongProtocol(c: String): String? {
+        if (c.startsWith("AT") || !c.all { it in "0123456789ABCDEF" }) return null
+        val p = if (sp == '0') carProto else sp
+        if (p == carProto) {
+            if (kline && !busInit) { delay(if (carProto == '5') 400 else 2600); busInit = true; if (sp == '0') return "BUS INIT: ...OK\r" + answer(c) }
+            return null
+        }
+        return when (p) {
+            in '6'..'9' -> { delay(250); if ((p == '6' || p == '7') == (carProto == '6' || carProto == '7') || carProto !in '6'..'9') "NO DATA" else "CAN ERROR" }
+            '3', '4' -> { delay(3000); "BUS INIT: ...ERROR" }
+            '5' -> { delay(600); "BUS INIT: ERROR" }
+            else -> { delay(200); "NO DATA" }
+        }
+    }
+
     private fun answer(c: String): String = when {
-        c == "ATZ" -> { headers = false; echo = true; spaces = true; "\r\rELM327 v2.3" }
+        c.startsWith("ATSP") && c.length == 5 -> { sp = c[4]; busInit = false; "OK" }
+        c == "ATZ" -> { headers = false; echo = true; spaces = true; sp = '0'; busInit = false; "\r\rELM327 v2.3" }
         c == "ATI" -> "ELM327 v2.3"
         c == "ATRV" -> "12.6V"
         c == "AT@1" -> "OBD Dash simulator"
-        c == "ATDP" -> "ISO 15765-4 (CAN 11/500)"
+        c == "ATDP" -> io.obddash.tablet.elm.Protocols[if (sp == '0') carProto else sp]?.name ?: "AUTO"
         c == "ATE0" -> { echo = false; "OK" }
         c == "ATE1" -> { echo = true; "OK" }
         c == "ATH0" -> { headers = false; "OK" }
@@ -195,8 +215,23 @@ class SimTransport : BaseTransport() {
     }
 
     /** 43 / 47 / 4A with the CAN count byte, then two bytes per code. */
-    private fun dtcs(sid: Int, codes: List<Int>): String =
-        frame((listOf(sid, codes.size) + codes.flatMap { listOf(it shr 8, it and 0xFF) }).joinToString(" ") { "%02X".format(it) })
+    private fun dtcs(sid: Int, codes: List<Int>): String {
+        if (!kline) return frame((listOf(sid, codes.size) + codes.flatMap { listOf(it shr 8, it and 0xFF) }).joinToString(" ") { "%02X".format(it) })
+        // K-line / J1850: no count byte, 3 codes per message, padded with 0000
+        val groups = codes.chunked(3).ifEmpty { listOf(emptyList()) }
+        return groups.joinToString("\r") { g ->
+            serial(listOf(sid) + (g + List(3 - g.size) { 0 }).flatMap { listOf(it shr 8, it and 0xFF) })
+        }
+    }
+
+    /** One K-line / J1850 message with headers and checksum (ISO 9141 / J1850: 48 6B 10, KWP: 8x F1 10). */
+    private fun serial(d: List<Int>): String {
+        val h = if (carProto in '4'..'5') listOf(0x80 or d.size, 0xF1, 0x10) else listOf(0x48, 0x6B, 0x10)
+        val all = h + d
+        val sep = if (spaces) " " else ""
+        val b = if (headers) all + (all.sum() and 0xFF) else d
+        return b.joinToString(sep) { "%02X".format(it) }
+    }
 
     /** 02 pid 00: freeze frame 0 = the values at the time P0301 was stored. */
     private fun freeze(pid: Int): String {
@@ -216,8 +251,13 @@ class SimTransport : BaseTransport() {
     }
 
     /** One single frame (<= 7 data bytes) or a multi-frame answer, formatted like the adapter. */
-    private fun frame(hex: String, head: String = "7E8"): String {
+    private fun frame(hex: String, head0: String = "7E8"): String {
         val b = hex.split(" ").map { it.toInt(16) }
+        if (kline) {
+            if (b[0] == 0x49 && b.size > 7) return b.drop(3).chunked(4).mapIndexed { i, g -> serial(listOf(0x49, b[1], i + 1) + g) }.joinToString("\r")
+            return serial(b)
+        }
+        val head = if (carProto == '7' || carProto == '9') head0.replace("7E8", "18DAF110") else head0
         val lines = mutableListOf<List<Int>>()
         if (b.size <= 7) {
             lines += listOf(b.size) + b

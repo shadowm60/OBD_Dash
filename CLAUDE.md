@@ -488,7 +488,8 @@ tested on the tablet with the simulated adapter only, not on a car yet. Step 4 (
 sd/db/diag bundled + Import, scan, identification, DTCs, clear, Read data / Live, [field] values)
 built, simulator-tested on the tablet; not on a car. The owner's untracked sd/db/diag files get
 bundled into the APK (local build only). Step 5 (Dash: DBC + adapter ATMA monitor, tiles with
-limits) and the 4b session keepalive built, simulator-tested; not on a car. Step 6b (Tile / Dial / Graph per PID, fuller evt_ log with its own switch, default on) built,
+limits) and the 4b session keepalive built, simulator-tested; not on a car. Step 6c (protocol search CAN 500 > K-line > J1850 > CAN 250,
+K-line parsing, background running service) built, emulator-tested only. Step 6b (Tile / Dial / Graph per PID, fuller evt_ log with its own switch, default on) built,
 emulator-tested only. Step 6 (Logs: par_ /
 can_ / evt_ / dtc_ files like the dash, viewer, share, delete) built, emulator-tested only.
 Tablet over adb: `~/Android/Sdk/platform-tools/adb` (device HPV35VEF), install

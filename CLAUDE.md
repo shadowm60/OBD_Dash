@@ -478,6 +478,11 @@ Hyundai/Kia (Kefico/Bosch) ECUs return packed live blocks: KWP `21 01` / `21 02`
   definition: beyond the read-only list). Also try an opendbc Hyundai DBC on the Dash page
   if the OBD port shows broadcast traffic.
 
+**E. Hardware extension (2026-12-30, research only, docs/hw_extension.md)**: no free GPIO on
+a connector except GPIO6 on the 7" (J8); RS485 (5" 43/44, 7" 15/16) is the proposed link to an
+STM32G0B1 / G474 co-processor with 2-3 FDCAN + L9637D K-line on an OBD J1962 connector. ESP32-S3
+TWAI is classic only: never on an FD bus. Waiting for the owner's answers (doc section 6).
+
 **D. Database on the SD card + PC tool**
 - `/sdcard/db/`: `manifest.json` (version, files, checksums), `ecus/<make>.json` (name,
   address, request/response CAN ID, protocol), `dtc/<make>_<ecu>.tsv` (code, text),

@@ -325,6 +325,9 @@ to measure before printing: see `CAD/README.md`.
 3. Live data screens: Drive / Race / Tune (done)
 4. SD card logging (done)
 5. Back cover for the car (designed in `CAD/`, waiting for measurements, not printed)
+7. Hardware extension (research only): free pins of both boards, and an OBD-connector board with
+   two CAN FD channels + K-line behind an STM32 co-processor, linked over RS485:
+   [docs/hw_extension.md](docs/hw_extension.md).
 6. Live data from manufacturer blocks (Hyundai/Kia first; their engine ECU answers KWP
    only). Packed blocks: KWP `21 01` / `21 02`, UDS `22 0100..0105`; byte layouts are not
    published and are found by watching bytes change.

@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -38,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import io.obddash.tablet.Link
 import io.obddash.tablet.LinkState
 import io.obddash.tablet.obd.Obd
+import io.obddash.tablet.obd.PidView
 import io.obddash.tablet.obd.Pids
 import io.obddash.tablet.obd.Sample
 import kotlinx.coroutines.delay
@@ -51,6 +54,7 @@ fun ObdPage(link: Link, obd: Obd) {
     val st by obd.status.collectAsState()
     val values by obd.values.collectAsState()
     val selected by obd.selected.collectAsState()
+    val views by obd.views.collectAsState()
     var choosing by rememberSaveable { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(500); now = System.currentTimeMillis() } }
@@ -73,31 +77,55 @@ fun ObdPage(link: Link, obd: Obd) {
             Text(info, color = C.Grey, fontSize = 15.sp, maxLines = 2)
         }
         Spacer(Modifier.height(8.dp))
-        if (choosing) Selection(selected, st.supported) { obd.toggle(it) }
-        else Live(selected, ::fresh)
+        if (choosing) Selection(selected, st.supported, views, { obd.toggle(it) }, { pid, v -> obd.setView(pid, v) })
+        else Live(selected, views, ::fresh, obd, now)
     }
 }
 
 @Composable
-private fun Live(selected: Set<Int>, fresh: (Int) -> Sample?) {
-    val rpm = Pids[0x0C]!!; val speed = Pids[0x0D]!!
-    val gauges = listOfNotNull(rpm.takeIf { it.pid in selected }, speed.takeIf { it.pid in selected })
-    val tiles = Pids.all.filter { it.pid in selected && it !in gauges }
+private fun Live(selected: Set<Int>, views: Map<Int, PidView>, fresh: (Int) -> Sample?, obd: Obd, now: Long) {
+    val shown = Pids.all.filter { it.pid in selected }
+    val dials = shown.filter { views[it.pid] == PidView.DIAL }
+    val graphs = shown.filter { views[it.pid] == PidView.GRAPH }
+    val tiles = shown.filter { views[it.pid] == PidView.TILE }
+    if (shown.isEmpty()) {
+        Box(Modifier.fillMaxSize().panel(), contentAlignment = Alignment.Center) {
+            Text("Nothing selected: Select parameters", color = C.Grey, fontSize = 20.sp)
+        }
+        return
+    }
+    @Composable
+    fun DialRow(row: List<io.obddash.tablet.obd.Pid>, modifier: Modifier) {
+        Row(modifier.fillMaxWidth().panel(), verticalAlignment = Alignment.CenterVertically) {
+            for (g in row) {
+                val (step, div) = dialScale(g)
+                Gauge(g, fresh(g.pid), Modifier.weight(1f), redFrom = if (g.pid == 0x0C) 6500f else null, major = step, labelDiv = div)
+            }
+        }
+    }
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (gauges.isNotEmpty()) {
-            Row(Modifier.weight(1f).fillMaxHeight().panel(), verticalAlignment = Alignment.CenterVertically) {
-                for (g in gauges) {
-                    if (g === rpm) Gauge(g, fresh(g.pid), Modifier.weight(1f), redFrom = 6500f, major = 1000f, labelDiv = 1000f)
-                    else Gauge(g, fresh(g.pid), Modifier.weight(1f), major = 40f)
+        if (dials.isNotEmpty() || graphs.isNotEmpty()) {
+            val rows = dials.chunked(3)
+            if (rows.size <= 1 && graphs.size <= 2) {                  // fits: share the height, no scrolling
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (r in rows) DialRow(r, Modifier.weight(if (graphs.isEmpty()) 1f else 1.4f))
+                    for (g in graphs) Graph(g, obd.history(g.pid), now, Modifier.fillMaxWidth().weight(1f))
+                }
+            } else if (graphs.isEmpty()) {
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (r in rows) DialRow(r, Modifier.weight(1f))
+                }
+            } else {
+                Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (r in rows) DialRow(r, Modifier.height(if (rows.size == 1 && graphs.size <= 2) 330.dp else 260.dp))
+                    for (g in graphs) Graph(g, obd.history(g.pid), now, Modifier.fillMaxWidth()
+                        .height(if (dials.isEmpty() && graphs.size <= 3) (600 / graphs.size).dp else 190.dp))
                 }
             }
         }
-        if (tiles.isEmpty() && gauges.isEmpty()) {
-            Box(Modifier.fillMaxSize().panel(), contentAlignment = Alignment.Center) {
-                Text("Nothing selected: Select parameters", color = C.Grey, fontSize = 20.sp)
-            }
-        } else LazyVerticalGrid(GridCells.Adaptive(200.dp),
-            if (gauges.isEmpty()) Modifier.fillMaxSize() else Modifier.width(420.dp).fillMaxHeight(),
+        if (tiles.isNotEmpty()) LazyVerticalGrid(GridCells.Adaptive(200.dp),
+            if (dials.isEmpty() && graphs.isEmpty()) Modifier.fillMaxSize() else Modifier.width(420.dp).fillMaxHeight(),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(tiles, key = { it.pid }) { p ->
                 val s = fresh(p.pid)
@@ -117,22 +145,33 @@ private fun Live(selected: Set<Int>, fresh: (Int) -> Sample?) {
 }
 
 @Composable
-private fun Selection(selected: Set<Int>, supported: Set<Int>, toggle: (Int) -> Unit) {
+private fun Selection(selected: Set<Int>, supported: Set<Int>, views: Map<Int, PidView>, toggle: (Int) -> Unit,
+                      setView: (Int, PidView) -> Unit) {
     Column(Modifier.fillMaxSize().panel().padding(10.dp)) {
-        Text(if (supported.isEmpty()) "Supported by the car: unknown until Start"
-             else "Grey = not supported by this car (not polled)", color = C.Grey, fontSize = 15.sp)
+        Text((if (supported.isEmpty()) "Supported by the car: unknown until Start." else "Grey = not supported by this car (not polled).") +
+            "  Tile / Dial / Graph = how a selected value is shown (graph: last 60 s).", color = C.Grey, fontSize = 15.sp)
         Spacer(Modifier.height(6.dp))
-        LazyVerticalGrid(GridCells.Adaptive(300.dp), Modifier.fillMaxSize()) {
+        LazyVerticalGrid(GridCells.Adaptive(520.dp), Modifier.fillMaxSize()) {
             items(Pids.all, key = { it.pid }) { p ->
                 val sup = supported.isEmpty() || p.pid in supported
+                val on = p.pid in selected
                 Row(Modifier.fillMaxWidth().padding(2.dp).clip(RoundedCornerShape(6.dp))
-                    .background(if (p.pid in selected) C.Btn else C.Panel).clickable { toggle(p.pid) }
+                    .background(if (on) C.Btn else C.Panel).clickable { toggle(p.pid) }
                     .padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(p.pid in selected, { toggle(p.pid) },
+                    Checkbox(on, { toggle(p.pid) },
                         colors = CheckboxDefaults.colors(checkedColor = C.Accent, uncheckedColor = C.Grey))
-                    Text("${p.hex}  ${p.name}", color = if (sup) C.Text else C.Grey, fontSize = 16.sp, maxLines = 1)
-                    Spacer(Modifier.weight(1f))
-                    Text("${p.unit}  ${p.rate.name.lowercase()}", color = C.Grey, fontSize = 13.sp)
+                    Column(Modifier.weight(1f)) {
+                        Text("${p.hex}  ${p.name}", color = if (sup) C.Text else C.Grey, fontSize = 16.sp, maxLines = 1)
+                        Text("${p.unit}  ${p.rate.name.lowercase()}".trim(), color = C.Grey, fontSize = 12.sp)
+                    }
+                    if (on) for (v in PidView.entries) {
+                        val cur = views[p.pid] == v
+                        Text(v.title, color = if (cur) androidx.compose.ui.graphics.Color.White else C.Grey, fontSize = 14.sp,
+                            fontWeight = if (cur) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier.padding(start = 4.dp).clip(RoundedCornerShape(5.dp))
+                                .background(if (cur) C.Accent else C.Panel).clickable { setView(p.pid, v) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp))
+                    }
                 }
             }
         }

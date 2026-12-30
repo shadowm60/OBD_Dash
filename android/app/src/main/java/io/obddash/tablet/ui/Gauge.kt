@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -44,8 +45,10 @@ fun Gauge(pid: Pid, sample: Sample?, modifier: Modifier = Modifier, redFrom: Flo
         val v = (sample?.value ?: pid.min).coerceIn(pid.min, pid.max)
         needle.animateTo(v, tween((sample?.intervalMs ?: 300).toInt(), easing = LinearEasing))
     }
-    BoxWithConstraints(modifier.aspectRatio(1f).padding(8.dp), contentAlignment = Alignment.Center) {
-        val h = maxHeight
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+      val d = minOf(maxWidth, maxHeight)                              // square that fits both ways
+      Box(Modifier.size(d).padding(8.dp), contentAlignment = Alignment.Center) {
+        val h = d - 16.dp
         val big = (h.value * 0.11f).sp
         Canvas(Modifier.fillMaxSize()) {
             val start = 135f; val sweep = 270f
@@ -64,7 +67,7 @@ fun Gauge(pid: Pid, sample: Sample?, modifier: Modifier = Modifier, redFrom: Flo
                 color = android.graphics.Color.rgb(0x8B, 0x94, 0x9E); textSize = size.minDimension * 0.065f
                 textAlign = android.graphics.Paint.Align.CENTER; isAntiAlias = true
             }
-            var v = pid.min
+            var v = kotlin.math.ceil(pid.min / major) * major           // ticks on multiples of the step
             while (v <= pid.max + 0.001f) {
                 val a = Math.toRadians(ang(v).toDouble())
                 val p1 = Offset(c.x + (r - stroke * 1.5f) * cos(a).toFloat(), c.y + (r - stroke * 1.5f) * sin(a).toFloat())
@@ -84,6 +87,61 @@ fun Gauge(pid: Pid, sample: Sample?, modifier: Modifier = Modifier, redFrom: Flo
             Text(if (sample != null) pid.format(sample.value) else "--", color = C.Text, fontSize = big,
                 fontWeight = FontWeight.Bold)
             Text(pid.unit, color = C.Grey, fontSize = (h.value * 0.045f).sp)
+        }
+      }
+    }
+}
+
+/** Tick step for a dial: 1 / 2 / 5 x 10^n giving about 8 steps; labels / 1000 when they get long. */
+fun dialScale(pid: Pid): Pair<Float, Float> {
+    val raw = (pid.max - pid.min) / 8f
+    val p = Math.pow(10.0, kotlin.math.floor(kotlin.math.log10(raw.toDouble()))).toFloat()
+    val step = listOf(1f, 2f, 5f, 10f).map { it * p }.first { it >= raw }
+    return step to if (pid.max >= 2000f) 1000f else 1f
+}
+
+/** Line graph of the last [windowMs] of one PID, y range from the data (at least 2 % of the PID's range). */
+@Composable
+fun Graph(pid: Pid, history: List<Sample>, now: Long, modifier: Modifier = Modifier, windowMs: Long = 60_000) {
+    val pts = history.filter { now - it.timeMs <= windowMs }
+    val last = pts.lastOrNull()?.takeIf { now - it.timeMs < 10_000 }
+    Column(modifier.panel().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.Bottom) {
+            Text(pid.name, color = C.Grey, fontSize = 16.sp, modifier = Modifier.weight(1f))
+            Text(if (last != null) pid.format(last.value) else "--", color = C.Text, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Text(" ${pid.unit}", color = C.Grey, fontSize = 15.sp)
+        }
+        var lo = pts.minOfOrNull { it.value } ?: pid.min
+        var hi = pts.maxOfOrNull { it.value } ?: pid.max
+        val minSpan = (pid.max - pid.min) * 0.02f
+        if (hi - lo < minSpan) { val c = (hi + lo) / 2; lo = c - minSpan / 2; hi = c + minSpan / 2 }
+        val pad = (hi - lo) * 0.08f; lo -= pad; hi += pad
+        Canvas(Modifier.fillMaxSize().padding(top = 4.dp)) {
+            val paint = android.graphics.Paint().apply {
+                color = android.graphics.Color.rgb(0x8B, 0x94, 0x9E); textSize = 11.dp.toPx(); isAntiAlias = true
+            }
+            val left = 48.dp.toPx()
+            val w = size.width - left; val h = size.height
+            for (k in 0..2) {
+                val y = h * k / 2f
+                drawLine(C.Border, Offset(left, y), Offset(size.width, y), strokeWidth = 1f)
+                drawContext.canvas.nativeCanvas.drawText(pid.format(hi - (hi - lo) * k / 2f), 0f,
+                    (y + paint.textSize / 3).coerceIn(paint.textSize, h), paint)
+            }
+            for (sec in listOf(15, 30, 45)) {
+                val x = left + w * (1 - sec * 1000f / windowMs)
+                drawLine(C.Border, Offset(x, 0f), Offset(x, h), strokeWidth = 1f)
+                drawContext.canvas.nativeCanvas.drawText("-${sec}s", x + 3, h - 3, paint)
+            }
+            if (pts.size >= 2) {
+                val path = androidx.compose.ui.graphics.Path()
+                pts.forEachIndexed { i, s ->
+                    val x = left + w * (1 - (now - s.timeMs).toFloat() / windowMs)
+                    val y = h * (1 - (s.value - lo) / (hi - lo))
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(path, C.Accent, style = Stroke(2.dp.toPx()))
+            }
         }
     }
 }

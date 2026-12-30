@@ -151,7 +151,7 @@ class Link(private val context: Context) {
         if (elm === e) {
             elm = null; transport = null
             _state.value = LinkState.Failed("connection lost")
-            say("connection lost")
+            say("connection lost${e.closeReason?.let { ": $it" } ?: ""}")
         }
     }
 

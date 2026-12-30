@@ -175,7 +175,9 @@ class Dash(private val context: Context, private val link: Link) {
         val d = dbc ?: return _st.update { it.copy(status = "choose or import a DBC file") }
         val (filter, mask) = idFilter() ?: return _st.update { it.copy(status = "the DBC has no 11-bit IDs (adapter monitor: 11-bit only)") }
         var frames = 0L; var restarts = 0; var other = ""
+        var said = 0
         _st.update { it.copy(running = true, status = "starting") }
+        link.say("Dash: monitor ${_st.value.file} IDs %03X / mask %03X (offset ${d.idOffset})".format(filter, mask))
         job = scope.launch {
             val ticker = launch {
                 var last = 0L; var t0 = System.currentTimeMillis()
@@ -184,6 +186,7 @@ class Dash(private val context: Context, private val link: Link) {
                     val now = System.currentTimeMillis()
                     if (now - t0 >= 2000) {
                         val fps = (frames - last) * 1000 / (now - t0); last = frames; t0 = now
+                        if (now / 1000 % 10 < 2) link.say("Dash: $fps frames/s, $restarts restarts so far")
                         _st.update { it.copy(status = "monitoring %03X / %03X: $fps frames/s, $restarts restarts".format(filter, mask) +
                             if (other.isNotEmpty()) "  ·  adapter: $other" else "") }
                     }
@@ -192,12 +195,14 @@ class Dash(private val context: Context, private val link: Link) {
             }
             try {
                 e.monitor(filter, mask, { id, data -> frames++; d.decode(id, false, data, System.currentTimeMillis()) },
-                    { ev -> if (ev == "restart") restarts++ else other = ev })
+                    { ev -> if (ev == "restart") restarts++ else other = ev
+                        if (said++ < 10) link.say("Dash: adapter ${if (ev == "restart") "stopped by itself (BUFFER FULL?), restarted" else "says: $ev"}") })
             } catch (_: CancellationException) {
             } catch (ex: Exception) {
                 _st.update { it.copy(status = "monitor: ${ex.message}") }
             } finally {
                 ticker.cancel()
+                link.say("Dash: monitor stopped ($frames frames, $restarts restarts)")
                 _st.update { it.copy(running = false, status = if (it.status.startsWith("monitor:")) it.status else "stopped") }
             }
         }

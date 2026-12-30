@@ -72,12 +72,16 @@ fun LogsPage(logger: Logger) {
                 Text("Log parameters (par_ .csv while OBD runs)", color = C.Text, fontSize = 16.sp, modifier = Modifier.clickable { logger.setLogParams(!st.logParams) })
                 Spacer(Modifier.width(24.dp))
                 Checkbox(st.logCan, { logger.setLogCan(it) }, colors = CheckboxDefaults.colors(checkedColor = C.Accent, uncheckedColor = C.Grey))
-                Text("Log raw CAN (can_ .log + evt_ .txt)", color = C.Text, fontSize = 16.sp, modifier = Modifier.clickable { logger.setLogCan(!st.logCan) })
+                Text("Log raw CAN (can_ .log)", color = C.Text, fontSize = 16.sp, modifier = Modifier.clickable { logger.setLogCan(!st.logCan) })
+                Spacer(Modifier.width(24.dp))
+                Checkbox(st.logEvents, { logger.setLogEvents(it) }, colors = CheckboxDefaults.colors(checkedColor = C.Accent, uncheckedColor = C.Grey))
+                Text("Log events (evt_ .txt)", color = C.Text, fontSize = 16.sp, modifier = Modifier.clickable { logger.setLogEvents(!st.logEvents) })
             }
             Text(buildString {
                 if (st.parFile.isNotEmpty()) append("REC ${st.parFile}: ${st.parRows} rows   ")
                 else if (st.logParams) append("parameters: waiting for OBD Start   ")
                 if (st.canFile.isNotEmpty()) append("REC ${st.canFile}: ${st.canFrames} frames   ")
+                if (st.evtFile.isNotEmpty()) append("REC ${st.evtFile}   ")
                 if (st.message.isNotEmpty()) append(" ·  ${st.message}")
             }.ifEmpty { "not logging" }, color = if (st.parFile.isNotEmpty() || st.canFile.isNotEmpty()) C.Danger else C.Grey, fontSize = 14.sp,
                 modifier = Modifier.padding(start = 12.dp, bottom = 4.dp))

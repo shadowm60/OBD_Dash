@@ -32,6 +32,9 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
     private val lock = Mutex()
     @Volatile var closed = false
         private set
+    /** Why the link closed, if the transport said (e.g. BLE status). */
+    @Volatile var closeReason: String? = null
+        private set
 
     init {
         scope.launch {
@@ -41,7 +44,8 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
                     monitorSink?.let { sink -> feedLines(t, sink) }
                     splitter.feed(t)
                 }
-            } catch (_: Exception) {
+            } catch (ex: Exception) {
+                closeReason = ex.message
             }
             closed = true
             prompts.close()

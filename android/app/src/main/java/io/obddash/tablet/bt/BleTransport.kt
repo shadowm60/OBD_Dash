@@ -43,7 +43,7 @@ class BleTransport(
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 step?.complete(Unit)
             } else {
-                val e = IOException(if (step?.isActive == true) "BLE connect failed (status $status)" else "connection lost")
+                val e = IOException((if (step?.isActive == true) "BLE connect failed" else "BLE connection lost") + " (${gattStatus(status)})")
                 step?.completeExceptionally(e)
                 writeDone?.complete(false)
                 rxChannel.close(e)
@@ -155,4 +155,16 @@ class BleTransport(
         val CCCD: UUID = uuid16(0x2902)
         fun uuid16(v: Int): UUID = UUID.fromString(String.format("%08x-0000-1000-8000-00805f9b34fb", v))
     }
+}
+
+/** Common GATT disconnect / connect status codes (Android's hci / gatt values). */
+fun gattStatus(s: Int): String = "status $s" + when (s) {
+    0 -> ": closed normally"
+    8 -> ": supervision timeout (out of range / adapter lost power)"
+    19 -> ": closed by the adapter"
+    22 -> ": closed by the tablet"
+    34 -> ": link layer response timeout"
+    62 -> ": connection could not be established"
+    133 -> ": GATT error (often a stale connection: retry, or toggle Bluetooth)"
+    else -> ""
 }

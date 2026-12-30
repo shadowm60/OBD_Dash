@@ -28,6 +28,7 @@ data class LogFile(val name: String, val size: Long, val modified: Long, val ope
 data class LogState(
     val logParams: Boolean = false,
     val logCan: Boolean = false,
+    val logEvents: Boolean = true,
     val parFile: String = "",
     val parRows: Int = 0,
     val canFile: String = "",
@@ -42,7 +43,8 @@ data class LogState(
  * (Android/data/io.obddash.tablet/files/logs, also reachable over USB):
  * par_<date>.csv  OBD values every 200 ms while OBD runs (new file per start / selection change),
  * can_<date>.log  candump format, every frame the adapter sent / reported (requests, answers, monitor),
- * evt_<date>.txt  what the app did (status / console lines), with the raw log,
+ * evt_<date>.txt  what the app did: connect / lose the adapter (with the BLE reason), OBD phases,
+ *                 timeouts, NO DATA, adapter errors, 10 s statistics, Diag / Dash jobs (own switch, on by default),
  * dtc_*.txt       reports saved from the DTC and Diag pages.
  * Times: Unix seconds (the tablet's clock), as the dash once its clock is set.
  */
@@ -52,7 +54,9 @@ class Logger(context: Context, private val link: Link, private val obd: Obd) {
     private val io = Dispatchers.IO.limitedParallelism(1)          // one writer thread, keeps order
     private val prefs = context.getSharedPreferences("logs", Context.MODE_PRIVATE)
     val dir: File = File(context.getExternalFilesDir(null) ?: context.filesDir, "logs").apply { mkdirs() }
-    private val _st = MutableStateFlow(LogState(logParams = prefs.getBoolean("par", false), logCan = prefs.getBoolean("can", false)))
+    private val _st = MutableStateFlow(LogState(logParams = prefs.getBoolean("par", false), logCan = prefs.getBoolean("can", false),
+        logEvents = prefs.getBoolean("evt", true)))
+    private val appVersion = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName } catch (_: Exception) { "?" }
     val state: StateFlow<LogState> = _st.asStateFlow()
 
     private var par: BufferedWriter? = null
@@ -80,6 +84,7 @@ class Logger(context: Context, private val link: Link, private val obd: Obd) {
             }
             Unit
         }
+        if (_st.value.logEvents) openEvt()
         if (_st.value.logCan) openCan()
         // parameter log follows OBD: open on start, close on stop
         scope.launch { obd.running.collect { run -> if (run && _st.value.logParams) openPar() else if (!run) closePar() } }
@@ -92,6 +97,12 @@ class Logger(context: Context, private val link: Link, private val obd: Obd) {
         prefs.edit().putBoolean("par", on).apply()
         _st.update { it.copy(logParams = on) }
         if (on && obd.running.value) openPar() else if (!on) closePar()
+    }
+
+    fun setLogEvents(on: Boolean) {
+        prefs.edit().putBoolean("evt", on).apply()
+        _st.update { it.copy(logEvents = on) }
+        if (on) openEvt() else closeEvt()
     }
 
     fun setLogCan(on: Boolean) {
@@ -152,24 +163,39 @@ class Logger(context: Context, private val link: Link, private val obd: Obd) {
 
     private fun openCan() {
         closeCan()
-        val s = stamp()
-        val c = File(dir, "can_$s.log").bufferedWriter(); val e = File(dir, "evt_$s.txt").bufferedWriter()
-        put(e, "# OBD Dash tablet event log, time = Unix seconds (as in can_$s.log)\n")
-        can = c; evt = e
-        _st.update { it.copy(canFile = "can_$s.log", evtFile = "evt_$s.txt", canFrames = 0) }
-        link.say("Log: can_$s.log + evt_$s.txt (adapter: ${(link.state.value as? LinkState.Ready)?.what ?: "not connected"})")
+        val name = "can_${stamp()}.log"
+        can = File(dir, name).bufferedWriter()
+        _st.update { it.copy(canFile = name, canFrames = 0) }
+        link.say("Log: $name (adapter: ${(link.state.value as? LinkState.Ready)?.what ?: "not connected"})")
         refresh()
     }
 
     private fun closeCan() {
-        val c = can; val e = evt
-        can = null; evt = null
-        if (c != null || e != null) scope.launch(io) {
-            try { c?.close() } catch (_: Exception) {}
-            try { e?.close() } catch (_: Exception) {}
-            scope.launch { refresh() }
-        }
-        _st.update { it.copy(canFile = "", evtFile = "") }
+        val c = can ?: return
+        can = null
+        link.say("Log: ${_st.value.canFile} closed, ${_st.value.canFrames} frames")
+        scope.launch(io) { try { c.close() } catch (_: Exception) {}; scope.launch { refresh() } }
+        _st.update { it.copy(canFile = "") }
+    }
+
+    /** evt_: everything the app reports (status / console / OBD / Diag / Dash lines), from app start. */
+    private fun openEvt() {
+        closeEvt()
+        val name = "evt_${stamp()}.txt"
+        val e = File(dir, name).bufferedWriter()
+        put(e, "# OBD Dash tablet $appVersion event log, time = Unix seconds (same base as can_ logs)\n" +
+            "# device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}\n" +
+            "# adapter: ${when (val s = link.state.value) { is LinkState.Ready -> "${s.what}, ${s.elm} ${s.detail}"; is LinkState.Failed -> "failed: ${s.why}"; else -> "not connected" }}\n")
+        evt = e
+        _st.update { it.copy(evtFile = name) }
+        refresh()
+    }
+
+    private fun closeEvt() {
+        val e = evt ?: return
+        evt = null
+        scope.launch(io) { try { e.close() } catch (_: Exception) {}; scope.launch { refresh() } }
+        _st.update { it.copy(evtFile = "") }
     }
 
     // ------------------------------------------------------------------ reports, files

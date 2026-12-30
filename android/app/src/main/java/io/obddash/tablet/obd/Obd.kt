@@ -16,6 +16,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.IOException
 
+/** How a selected PID is shown on the OBD page. */
+enum class PidView(val title: String) { TILE("Tile"), DIAL("Dial"), GRAPH("Graph") }
+
 /** One decoded value: when it came and how long since the one before (for the needle animation). */
 data class Sample(val value: Float, val timeMs: Long, val intervalMs: Long)
 
@@ -49,6 +52,26 @@ class Obd(context: Context, private val link: Link) {
 
     private var job: Job? = null
 
+    private val _views = MutableStateFlow(Pids.all.associate { p ->
+        p.pid to (prefs.getString("view:%02X".format(p.pid), null)?.let { runCatching { PidView.valueOf(it) }.getOrNull() }
+            ?: if (p.pid == 0x0C || p.pid == 0x0D) PidView.DIAL else PidView.TILE) })
+    val views: StateFlow<Map<Int, PidView>> = _views.asStateFlow()
+
+    fun setView(pid: Int, v: PidView) {
+        prefs.edit().putString("view:%02X".format(pid), v.name).apply()
+        _views.update { it + (pid to v) }
+    }
+
+    /** Last 2 minutes of every PID, for the graphs. */
+    private val history = HashMap<Int, ArrayDeque<Sample>>()
+    fun history(pid: Int): List<Sample> = synchronized(history) { history[pid]?.toList() ?: emptyList() }
+
+    private fun keep(pid: Int, s: Sample) = synchronized(history) {
+        val q = history.getOrPut(pid) { ArrayDeque() }
+        q.addLast(s)
+        while (q.isNotEmpty() && (s.timeMs - q.first().timeMs > HISTORY_MS || q.size > 3000)) q.removeFirst()
+    }
+
     fun toggle(pid: Int) {
         _selected.update { if (pid in it) it - pid else it + pid }
         prefs.edit().putStringSet("sel", _selected.value.map { "%02X".format(it) }.toSet()).apply()
@@ -63,8 +86,11 @@ class Obd(context: Context, private val link: Link) {
             try {
                 run(e)
             } finally {
+                link.say(if (e.closed) "OBD: stopped, adapter connection lost" else "OBD: stopped")
+                saidPhase = ""
                 _running.value = false
                 _values.value = emptyMap()
+                synchronized(history) { history.clear() }
                 _status.update { it.copy(phase = if (e.closed) "adapter lost" else "stopped", valuesPerSec = 0) }
             }
         }
@@ -75,8 +101,25 @@ class Obd(context: Context, private val link: Link) {
         job = null
     }
 
-    private fun phase(p: String, note: String? = null) =
+    private var saidPhase = ""
+    private fun phase(p: String, note: String? = null) {
         _status.update { it.copy(phase = p, note = note ?: it.note) }
+        val key = p.substringBefore(" (")                     // "no answer (3)" -> "no answer"
+        if (key != saidPhase) { saidPhase = key; link.say("OBD: $p") }
+    }
+
+    // event log: the first few of each kind, the rest counted in the 10 s statistics
+    private val saidCount = HashMap<String, Int>()
+    private fun event(kind: String, text: String) {
+        val n = (saidCount[kind] ?: 0) + 1
+        saidCount[kind] = n
+        if (n <= 5) link.say("OBD: $text" + if (n == 5) "  (more of these only counted in the statistics)" else "")
+    }
+
+    /** Adapter text that is not a CAN frame: CAN ERROR, BUS INIT...ERROR, UNABLE TO CONNECT, BUFFER FULL, ?, ... */
+    private fun adapterErrors(lines: List<String>) = lines.filter { l ->
+        val h = l.replace(" ", "")
+        !(h.length >= 5 && h.all { it.uppercaseChar() in "0123456789ABCDEF" }) && l != "NO DATA" && l != "OK" }
 
     private suspend fun run(e: Elm327) {
         _status.value = ObdStatus(phase = "reading supported PIDs")
@@ -98,6 +141,10 @@ class Obd(context: Context, private val link: Link) {
         var quiet = 0
         var reqs = 0; var reqMs = 0L; var nvals = 0; var npids = 0
         var tick = System.currentTimeMillis()
+        // 10 s statistics for the event log
+        var sReq = 0; var sMs = 0L; var sMax = 0L; var sVals = 0; var sTimeouts = 0; var sNoData = 0; var sErr = 0
+        var sTick = tick
+        saidCount.clear()
         phase("running")
         while (scope.isActive && !e.closed) {
             val pids = Pids.all.filter { it.pid in _selected.value && it.pid in supported }
@@ -110,6 +157,11 @@ class Obd(context: Context, private val link: Link) {
                 }
                 tick = now; reqs = 0; reqMs = 0; nvals = 0; npids = 0
             }
+            if (now - sTick >= 10_000) {
+                link.say("OBD stats 10 s: $sReq requests, avg ${if (sReq > 0) sMs / sReq else 0} ms, max $sMax ms, " +
+                    "${sVals / 10} values/s, $sTimeouts timeouts, $sNoData NO DATA, $sErr adapter errors, ${maxPids} PIDs/request max")
+                sReq = 0; sMs = 0; sMax = 0; sVals = 0; sTimeouts = 0; sNoData = 0; sErr = 0; sTick = now
+            }
             val batch = sched.batch(pids, now, maxPids)
             if (batch.isEmpty()) {
                 phase(if (pids.isEmpty()) "nothing selected that the car supports" else "running")
@@ -119,9 +171,15 @@ class Obd(context: Context, private val link: Link) {
             val r = try {
                 e.request(0x7DF, 0, cmd, 2000)
             } catch (ex: IOException) {
-                if (e.closed) return
+                if (e.closed) { link.say("OBD: adapter connection lost during $cmd"); return }
+                sTimeouts++; event("timeout", "$cmd: ${ex.message}")
                 quiet++; phase("no answer ($quiet)"); continue
             }
+            sReq++; sMs += r.ms; if (r.ms > sMax) sMax = r.ms
+            adapterErrors(r.lines).takeIf { it.isNotEmpty() }?.let { errs ->
+                sErr++; event("adapter:" + errs.first().take(12), "$cmd -> adapter: ${errs.joinToString(" | ")}")
+            }
+            if (r.lines.any { it == "NO DATA" }) { sNoData++; event("nodata", "$cmd -> NO DATA") }
             if (countDigit && r.lines.any { it == "?" }) {
                 countDigit = false; link.say("OBD: adapter refuses the response count, sending without"); continue
             }
@@ -147,8 +205,10 @@ class Obd(context: Context, private val link: Link) {
                     val p = Pids[pid] ?: continue
                     if (pid !in _selected.value) continue
                     val prev = old[pid]
-                    m[pid] = Sample(p.decode(d), t, if (prev != null) (t - prev.timeMs).coerceIn(30, 2000) else 300)
-                    nvals++
+                    val smp = Sample(p.decode(d), t, if (prev != null) (t - prev.timeMs).coerceIn(30, 2000) else 300)
+                    m[pid] = smp
+                    keep(pid, smp)
+                    nvals++; sVals++
                 }
                 m
             }
@@ -172,3 +232,5 @@ class Obd(context: Context, private val link: Link) {
         return s.filter { it % 0x20 != 0 }.toSet()
     }
 }
+
+const val HISTORY_MS = 120_000L

@@ -61,6 +61,7 @@ data class DiagState(
     val busy: String = "",
     val message: String = "",
     val session: String = "",                       // "" = default session
+    val learnedInfo: String = "",                   // what this car's learned file holds
 )
 
 /**
@@ -80,7 +81,6 @@ class Diag(private val context: Context, private val link: Link) {
     @Volatile private var lastAsk = 0L                // last request of the user / a job
     private var busyJob: Job? = null
 
-    init { refreshFiles(); select(prefs.getString("file", null) ?: "generic.txt") }
 
     // ------------------------------------------------------------------ database files
 
@@ -103,9 +103,128 @@ class Diag(private val context: Context, private val link: Link) {
         stopLive()
         val (db, err) = try { DiagDb.parse(readFile(name)) to "" } catch (e: DbError) { null to (e.message ?: "error") }
             catch (e: IOException) { null to "cannot read $name" }
+        base = db
+        learned = loadLearned()
         prefs.edit().putString("file", name).apply()
-        _st.update { DiagState(files = it.files, file = name, db = db, dbError = err,
-            message = if (db != null) "${db.ecus.size} ECUs, ${db.dids.size} DIDs, ${db.fields.size} fields, ${db.dtcs.size} DTC texts" else err) }
+        val merged = db?.let { DiagDb.merge(it, learned) }
+        _st.update { DiagState(files = it.files, file = name, db = merged, dbError = err, learnedInfo = learnedInfo(),
+            message = if (db != null) "${db.ecus.size} ECUs, ${db.dids.size} DIDs, ${db.fields.size} fields, ${db.dtcs.size} DTC texts" +
+                (if (!learned.isEmpty) " + learned on this car" else "") else err) }
+    }
+
+    // ------------------------------------------------------------------ learned on this car
+
+    /**
+     * Per car profile (set by the app): a database file in the same format with what was learned
+     * on this car (protocol an ECU really answers, saved identifiers, fields, confirmed fields,
+     * own DTC texts). It overlays the chosen database file; the bundled / imported files stay as they are.
+     */
+    var learnedFile: () -> File? = { null }
+    private var base: DiagDb? = null
+    private var learned: DiagDb = DiagDb.EMPTY
+
+    // after every property above (select() uses them)
+    init { refreshFiles(); select(prefs.getString("file", null) ?: "generic.txt") }
+
+    private fun loadLearned(): DiagDb {
+        val f = learnedFile() ?: return DiagDb.EMPTY
+        if (!f.exists()) return DiagDb.EMPTY
+        return try { DiagDb.parse(f.readText()) } catch (e: Exception) {
+            link.say("Diag: learned file ${f.name} not readable (${e.message}), ignored"); DiagDb.EMPTY
+        }
+    }
+
+    private fun learnedInfo() = if (learned.isEmpty) "nothing learned yet" else listOfNotNull(
+        learned.ecus.size.takeIf { it > 0 }?.let { "$it ECU protocols" }, (learned.dids.size + learned.kwpIds.size).takeIf { it > 0 }?.let { "$it identifiers" },
+        learned.fields.size.takeIf { it > 0 }?.let { "$it fields" }, learned.dtcs.size.takeIf { it > 0 }?.let { "$it DTC texts" }).joinToString(", ")
+
+    /** Changes the learned database, saves it and rebuilds the merged one (DTC texts shown update too). */
+    private fun learn(what: String, change: (DiagDb) -> DiagDb) {
+        val f = learnedFile() ?: return _st.update { it.copy(message = "no car profile") }
+        learned = change(learned)
+        f.parentFile?.mkdirs()
+        f.writeText(learned.dump("Learned on this car by OBD Dash (tablet); overlays the chosen database file.\nSame format as docs/diag_db.md."))
+        val merged = base?.let { DiagDb.merge(it, learned) }
+        _st.update { s ->
+            val ecuOf = { n: String -> merged?.ecus?.firstOrNull { it.name == n } }
+            fun retext(l: List<EcuDtc>?, ecu: Ecu?) = if (ecu == null || merged == null) l else
+                l?.map { d -> DtcFormat.parse(d.code)?.let { c -> d.copy(text = merged.dtcText(ecu, c) ?: d.text) } ?: d }
+            s.copy(db = merged, learnedInfo = learnedInfo(), message = "learned: $what",
+                dtcs = retext(s.dtcs, s.ecu?.let(ecuOf)),
+                scan = s.scan.mapValues { (n, v) -> v.copy(dtcs = retext(v.dtcs, ecuOf(n))) })
+        }
+        link.say("Diag: learned on this car: $what")
+    }
+
+    private fun clean(s: String) = s.replace('|', '/').replace('#', ' ').trim()
+
+    /** Read data: save the open request (22 hh ll -> [did], 1A ll -> [kwp_id]) with a name and how to decode it. */
+    fun learnId(name: String, type: String, scale: Double, offset: Double, unit: String) {
+        val ecu = _st.value.ecu ?: return
+        val r = _st.value.read?.let { Hex.parse(it.request) } ?: return
+        val sid = r[0].toInt() and 0xFF
+        val d = when {
+            sid == 0x22 && r.size == 3 -> DataId(ecu, ((r[1].toInt() and 0xFF) shl 8) or (r[2].toInt() and 0xFF), clean(name), type, scale, offset, clean(unit))
+            sid == 0x1A && r.size == 2 -> DataId(ecu, r[1].toInt() and 0xFF, clean(name), type, scale, offset, clean(unit))
+            else -> return
+        }
+        learn("${Hex.of(r)} = ${d.name}") { l ->
+            if (sid == 0x22) DiagDb(l.ecus, listOf(d) + l.dids.filterNot { it.ecu == ecu && it.id == d.id }, l.kwpIds, l.fields, l.dtcs, l.sources)
+            else DiagDb(l.ecus, l.dids, listOf(d) + l.kwpIds.filterNot { it.ecu == ecu && it.id == d.id }, l.fields, l.dtcs, l.sources)
+        }
+    }
+
+    /** Read data: a value inside the open block (21 ll / 22 hh ll): [byte] offset after the echo, [bytes] long. */
+    fun learnField(name: String, byte: Int, bytes: Int, signed: Boolean, le: Boolean, scale: Double, offset: Double, unit: String) {
+        val ecu = _st.value.ecu ?: return
+        val r = _st.value.read?.let { Hex.parse(it.request) }?.map { it.toInt() and 0xFF } ?: return
+        if (!((r.size == 2 && r[0] == 0x21) || (r.size == 3 && r[0] == 0x22))) return
+        val f = Field(ecu, r, clean(name), byte * 8, bytes * 8, le, signed, false, scale, offset, clean(unit))
+        putField(f, "field ${f.name} in ${Hex.of(r)}")
+    }
+
+    /** An unverified field checked on this car: kept without the unverified mark. */
+    fun confirmField(f: Field) = putField(f.copy(unverified = false), "${f.name} confirmed")
+
+    private fun putField(f: Field, what: String) = learn(what) { l ->
+        DiagDb(l.ecus, l.dids, l.kwpIds, listOf(f) + l.fields.filterNot { it.ecu.equals(f.ecu, true) && it.request == f.request && it.name.equals(f.name, true) },
+            l.dtcs, l.sources)
+    }
+
+    /** Own text for a trouble code: [ecu] = ECU name, or "*" (OBD page codes). */
+    fun learnDtcText(ecu: String, code: String, text: String) {
+        val c = DtcFormat.parse(code) ?: return
+        val t = DtcText(ecu, c, clean(text))
+        learn("$code = ${t.text}") { l -> DiagDb(l.ecus, l.dids, l.kwpIds, l.fields,
+            listOf(t) + l.dtcs.filterNot { it.ecu.equals(ecu, true) && it.code == c }, l.sources) }
+    }
+
+    /** Text for an OBD page code from the learned / chosen database (`*` entries). */
+    fun obdDtcText(code: String): String? {
+        val c = DtcFormat.parse(code) ?: return null
+        return _st.value.db?.dtcs?.firstOrNull { it.ecu == "*" && it.code == c }?.text
+    }
+
+    /** Scan: an ECU answered over another protocol than the file says (e.g. a KWP-only engine ECU marked uds). */
+    private fun learnProtocol(ecu: Ecu, p: Proto) {
+        if (ecu.protocol == Proto.AUTO || ecu.protocol == p) return
+        learn("${ecu.name} answers ${p.name}") { l ->
+            DiagDb(listOf(ecu.copy(protocol = p)) + l.ecus.filterNot { it.name.equals(ecu.name, true) }, l.dids, l.kwpIds, l.fields, l.dtcs, l.sources)
+        }
+    }
+
+    /** Car page: copy of the learned file into the logs folder (to share / open in the PC tool). */
+    fun exportLearned(dir: File, name: String): String? {
+        val f = learnedFile() ?: return null
+        if (!f.exists()) return null
+        f.copyTo(File(dir, name), overwrite = true)
+        return name
+    }
+
+    fun forgetLearned() {
+        learnedFile()?.delete()
+        select(_st.value.file)
+        link.say("Diag: learned data of this car deleted")
     }
 
     /** Copies a picked file into the app (Import button). */
@@ -185,6 +304,7 @@ class Diag(private val context: Context, private val link: Link) {
                 seen = Seen.YES; proto = if (k.positive) Proto.UDS else null; nrc = k.nrc
             }
             setScan(ecu.name) { it.copy(seen = seen, proto = proto, nrc = nrc) }
+            if (seen == Seen.YES && proto != null) learnProtocol(ecu, proto)
             if (dtcs && seen == Seen.YES) {
                 val (l, err) = readDtcs(ecu)
                 setScan(ecu.name) { it.copy(dtcs = l, dtcError = err) }

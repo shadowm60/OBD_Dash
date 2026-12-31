@@ -169,6 +169,11 @@ class Profiles(private val context: Context, private val link: Link) {
 
     fun dismissPrompt() = _st.update { it.copy(prompt = null) }
 
+    fun note(text: String) = _st.update { it.copy(message = text) }
+
+    /** The car's learned diagnostic data (overlays the chosen database file). */
+    fun learnedFile(id: Int = prefs.getInt("current", _st.value.current)) = java.io.File(context.filesDir, "learned/car$id.txt")
+
     // ------------------------------------------------------------------ settings copies
 
     private fun live(group: String) = context.getSharedPreferences(group, Context.MODE_PRIVATE)
@@ -237,6 +242,7 @@ class Profiles(private val context: Context, private val link: Link) {
             stored(id, g).edit().clear().commit()
             context.deleteSharedPreferences("p${id}_$g")
         }
+        learnedFile(id).delete()
         publish("deleted $name")
         link.say("Profile deleted: $name")
     }

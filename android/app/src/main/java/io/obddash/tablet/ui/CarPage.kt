@@ -49,7 +49,7 @@ import io.obddash.tablet.profile.Profiles
 
 /** Car profiles: list + switch, new / delete, the current car's details and what it keeps. */
 @Composable
-fun CarPage(profiles: Profiles, obd: Obd, diag: Diag, dash: Dash, dpf: Dpf) {
+fun CarPage(profiles: Profiles, obd: Obd, diag: Diag, dash: Dash, dpf: Dpf, logger: io.obddash.tablet.logs.Logger) {
     val st by profiles.state.collectAsState()
     val obdRun by obd.running.collectAsState()
     val dashSt by dash.state.collectAsState()
@@ -138,6 +138,27 @@ fun CarPage(profiles: Profiles, obd: Obd, diag: Diag, dash: Dash, dpf: Dpf) {
             Info("Dash DBC", dashSt.file.ifEmpty { "none" } + if (dashSt.info.isNotEmpty()) "  (${dashSt.info})" else "")
             Info("DPF", if (dpfSt.lastRegenEnd > 0) "last regen seen: " + java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.ROOT)
                 .format(java.util.Date(dpfSt.lastRegenEnd)) else "no regen seen yet")
+            Info("Learned on this car", diagSt.learnedInfo)
+            var forget by remember { mutableStateOf(false) }
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.width(170.dp))
+                DashButton("Export learned file", C.Btn, enabled = diagSt.learnedInfo != "nothing learned yet") {
+                    val n = diag.exportLearned(logger.dir, "learned_${cur.slug}.txt"); logger.refresh()
+                    if (n != null) profiles.note("saved $n in the logs folder (Logs page: Share)")
+                }
+                DashButton("Delete learned data", C.Danger, enabled = diagSt.learnedInfo != "nothing learned yet") { forget = true }
+            }
+            if (forget) AlertDialog(
+                onDismissRequest = { forget = false },
+                title = { Text("Delete what was learned on ${cur.name}?") },
+                text = { Text("ECU protocols, saved identifiers / fields, confirmed fields and own DTC texts of this car. The database files stay.") },
+                confirmButton = { TextButton({ diag.forgetLearned(); forget = false }) { Text("Delete", color = C.Danger) } },
+                dismissButton = { TextButton({ forget = false }) { Text("Cancel") } },
+                containerColor = C.Panel, titleContentColor = C.Text, textContentColor = C.Text,
+            )
+            Text("Learned: the protocol an ECU really answers (Diag scan), identifiers / fields saved and fields confirmed on Read data, " +
+                "own DTC texts (DTCs and Diag pages). Kept per car on top of the chosen database file.", color = C.Grey, fontSize = 13.sp,
+                modifier = Modifier.padding(top = 4.dp))
             Text("Change these on their pages (Adapter: Protocol, OBD: Select parameters, Diag, Dash); they are stored for this car. " +
                 "Shared by all cars: the adapter, the log switches, GPS, imported files.", color = C.Grey, fontSize = 13.sp,
                 modifier = Modifier.padding(top = 8.dp))

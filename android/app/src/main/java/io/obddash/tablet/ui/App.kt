@@ -60,12 +60,12 @@ fun App(link: Link, obd: io.obddash.tablet.obd.Obd, dtcs: io.obddash.tablet.obd.
                     when (page) {
                         Page.ADAPTER -> AdapterPage(link, problem, fixProblem)
                         Page.OBD -> ObdPage(link, obd, logger)
-                        Page.DTC -> DtcPage(link, dtcs, logger)
+                        Page.DTC -> DtcPage(link, dtcs, logger) { c, t -> diag.learnDtcText("*", c, t); dtcs.retext() }
                         Page.DIAG -> DiagPage(link, diag, importDb, logger)
                         Page.DASH -> DashPage(link, dash, obd, importDbc)
                         Page.DPF -> DpfPage(link, dpf, diag)
                         Page.LOGS -> LogsPage(logger, gps, askGps)
-                        Page.CAR -> CarPage(profiles, obd, diag, dash, dpf)
+                        Page.CAR -> CarPage(profiles, obd, diag, dash, dpf, logger)
                     }
                 }
             }

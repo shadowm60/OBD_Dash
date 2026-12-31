@@ -31,7 +31,13 @@ class Dtcs(context: Context, private val link: Link) {
     private val _state = MutableStateFlow(DtcState())
     val state: StateFlow<DtcState> = _state.asStateFlow()
 
-    fun textFor(code: String) = texts[code] ?: DtcCodes.group(code)
+    /** Set by the app: text from the car's learned data / chosen Diag database (wins over generic.txt). */
+    var extraText: (String) -> String? = { null }
+
+    fun textFor(code: String) = extraText(code) ?: texts[code] ?: DtcCodes.group(code)
+
+    /** After an own text was saved: the shown codes get it. */
+    fun retext() { _state.value = _state.value.copy(codes = _state.value.codes.map { it.copy(text = textFor(it.code)) }) }
 
     private fun job(name: String, block: suspend () -> Unit) {
         if (_state.value.busy.isNotEmpty()) return

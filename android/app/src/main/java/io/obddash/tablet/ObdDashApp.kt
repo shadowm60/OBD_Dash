@@ -46,6 +46,9 @@ class ObdDashApp : Application() {
                 .map { it.lowercase() + ".txt" }
             names.firstOrNull { it in diag.state.value.files }?.let { diag.select(it); link.say("Diag database for $make: $it") }
         }
+        diag.learnedFile = { profiles.learnedFile() }
+        diag.reloadProfile()                                            // with this car's learned data
+        dtcs.extraText = { diag.obdDtcText(it) }
         profiles.busy = { obd.running.value || dash.state.value.running || dpf.state.value.running }
         profiles.reload = {
             obd.stop(); dash.stop(); dpf.stop(); diag.stopLive()

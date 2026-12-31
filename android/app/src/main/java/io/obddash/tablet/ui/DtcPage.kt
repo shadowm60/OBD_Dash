@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,7 +37,8 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun DtcPage(link: Link, dtcs: Dtcs, logger: io.obddash.tablet.logs.Logger) {
+fun DtcPage(link: Link, dtcs: Dtcs, logger: io.obddash.tablet.logs.Logger, learnText: (code: String, text: String) -> Unit) {
+    var editing by remember { mutableStateOf<io.obddash.tablet.obd.Dtc?>(null) }
     val st by dtcs.state.collectAsState()
     val linkState by link.state.collectAsState()
     val ready = linkState is LinkState.Ready && st.busy.isEmpty()
@@ -79,6 +81,7 @@ fun DtcPage(link: Link, dtcs: Dtcs, logger: io.obddash.tablet.logs.Logger) {
                                 Text(d.text.ifEmpty { "(no text)" }, color = C.Text, fontSize = 17.sp)
                                 Text(d.ecu, color = C.Grey, fontSize = 14.sp)
                             }
+                            TextButton({ editing = d }) { Text("Edit text", color = C.Accent, fontSize = 14.sp) }
                             Column(horizontalAlignment = Alignment.End) {
                                 for (k in d.kinds) Text(k.title, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                                     color = when (k) { DtcKind.STORED -> C.Warn; DtcKind.PENDING -> C.Accent; DtcKind.PERMANENT -> C.Danger })
@@ -111,6 +114,21 @@ fun DtcPage(link: Link, dtcs: Dtcs, logger: io.obddash.tablet.logs.Logger) {
             "ECU (Service 04). Engine off, ignition on. Permanent codes stay until the ECU has checked the fault again.") },
         confirmButton = { TextButton({ confirm = false; dtcs.clear() }) { Text("Clear", color = C.Danger) } },
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } },
+        containerColor = C.Panel, titleContentColor = C.Text, textContentColor = C.Text,
+    )
+    editing?.let { d -> DtcTextDialog(d.code, d.text, { editing = null }) { t -> learnText(d.code, t); editing = null } }
+}
+
+/** Own text for a trouble code, saved in the car's learned data. */
+@Composable
+fun DtcTextDialog(code: String, current: String, dismiss: () -> Unit, save: (String) -> Unit) {
+    var t by remember(code) { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Text for $code (this car)") },
+        text = { androidx.compose.material3.OutlinedTextField(t, { t = it }, singleLine = true, label = { Text("text") }) },
+        confirmButton = { TextButton({ save(t) }, enabled = t.isNotBlank()) { Text("Save") } },
+        dismissButton = { TextButton(dismiss) { Text("Cancel") } },
         containerColor = C.Panel, titleContentColor = C.Text, textContentColor = C.Text,
     )
 }

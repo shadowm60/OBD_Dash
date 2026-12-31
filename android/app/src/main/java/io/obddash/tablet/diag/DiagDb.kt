@@ -83,7 +83,56 @@ class DiagDb(val ecus: List<Ecu>, val dids: List<DataId>, val kwpIds: List<DataI
         return dtcs.firstOrNull { it.code shr 8 == code shr 8 && it.code and 0xFF == 0 && applies(it.ecu, ecu) }?.text
     }
 
+    val isEmpty get() = ecus.isEmpty() && dids.isEmpty() && kwpIds.isEmpty() && fields.isEmpty() && dtcs.isEmpty()
+
+    /** This database as file text, same format as parse() reads (sim columns empty). */
+    fun dump(header: String = ""): String {
+        fun n(v: Double, d: Double) = if (v == d) "" else fmt(v)
+        val b = StringBuilder()
+        if (header.isNotEmpty()) header.lines().forEach { b.append("# ").append(it).append('\n') }
+        for (s in sources) b.append("# source: ").append(s).append('\n')
+        if (ecus.isNotEmpty()) {
+            b.append("\n[ecu]\n# name | tx | rx | protocol | services (sim) | KWP DTC request\n")
+            for (e in ecus) b.append("${e.name} | %03X | %03X | ${e.protocol.name.lowercase()} | | ${Hex.of(e.kwpDtcReq)}\n".format(e.tx, e.rx))
+        }
+        fun ids(title: String, l: List<DataId>, w: Int) {
+            if (l.isEmpty()) return
+            b.append("\n[$title]\n# ecu | id | name | type | scale | offset | unit\n")
+            for (d in l) b.append("${d.ecu} | %0${w}X | ${d.name} | ${d.type} | ${n(d.scale, 1.0)} | ${n(d.offset, 0.0)} | ${d.unit}\n".format(d.id))
+        }
+        ids("did", dids, 4); ids("kwp_id", kwpIds, 2)
+        if (fields.isNotEmpty()) {
+            b.append("\n[field]\n# ecu | request | name | bit | bits | flags | scale | offset | unit\n")
+            for (f in fields) {
+                val flags = listOfNotNull(if (f.le) "le" else null, if (f.signed) "s" else null, if (f.unverified) "unverified" else null).joinToString(" ")
+                b.append("${f.ecu} | ${Hex.of(f.request)} | ${f.name} | ${f.bit} | ${f.bits} | $flags | ${n(f.scale, 1.0)} | ${n(f.offset, 0.0)} | ${f.unit}\n")
+            }
+        }
+        if (dtcs.isNotEmpty()) {
+            b.append("\n[dtc]\n# ecu | code | text\n")
+            for (d in dtcs) b.append("${d.ecu} | ${DtcFormat.format(d.code)} | ${d.text}\n")
+        }
+        return b.toString()
+    }
+
     companion object {
+        val EMPTY = DiagDb(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+
+        /**
+         * [learned] over [base]: an entry of [learned] replaces the base entry with the same key
+         * (ECU name; ecu + id; ecu + request + field name; ecu + code) and comes first, new ones are added.
+         */
+        fun merge(base: DiagDb, learned: DiagDb): DiagDb {
+            if (learned.isEmpty) return base
+            fun k(s: String) = s.lowercase()
+            val le = learned.ecus.associateBy { k(it.name) }
+            val ecus = base.ecus.map { le[k(it.name)] ?: it } + learned.ecus.filter { l -> base.ecus.none { k(it.name) == k(l.name) } }
+            fun ids(b: List<DataId>, l: List<DataId>) = l + b.filter { x -> l.none { k(it.ecu) == k(x.ecu) && it.id == x.id } }
+            val fields = learned.fields + base.fields.filter { x -> learned.fields.none { k(it.ecu) == k(x.ecu) && it.request == x.request && k(it.name) == k(x.name) } }
+            val dtcs = learned.dtcs + base.dtcs.filter { x -> learned.dtcs.none { k(it.ecu) == k(x.ecu) && it.code == x.code } }
+            return DiagDb(ecus, ids(base.dids, learned.dids), ids(base.kwpIds, learned.kwpIds), fields, dtcs, base.sources)
+        }
+
         fun parse(text: String): DiagDb {
             val ecus = ArrayList<Ecu>(); val dids = ArrayList<DataId>(); val kwp = ArrayList<DataId>()
             val fields = ArrayList<Field>(); val dtcs = ArrayList<DtcText>(); val sources = ArrayList<String>()

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -86,7 +87,7 @@ fun DiagPage(link: Link, diag: Diag, importDb: () -> Unit, logger: io.obddash.ta
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             EcuList(st, Modifier.width(360.dp).fillMaxHeight()) { diag.openEcu(it) }
             Box(Modifier.weight(1f).fillMaxHeight()) {
-                if (st.ecu != null) EcuPanel(st, diag, ready) { logger.saveReport(st.ecu!!, diag.ecuReport(adapterText)) } else ScanReport(st)
+                if (st.ecu != null) EcuPanel(st, diag, ready) { logger.saveReport(st.ecu!!, diag.ecuReport(adapterText)) } else ScanReport(st, diag)
             }
         }
     }
@@ -139,7 +140,7 @@ private fun EcuList(st: DiagState, modifier: Modifier, open: (String) -> Unit) {
 }
 
 @Composable
-private fun ScanReport(st: DiagState) {
+private fun ScanReport(st: DiagState, diag: Diag) {
     val withDtcs = st.db?.ecus?.filter { st.scan[it.name]?.dtcs?.isNotEmpty() == true } ?: emptyList()
     Column(Modifier.fillMaxSize().panel().padding(12.dp)) {
         Text("Scan report", color = C.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -151,20 +152,23 @@ private fun ScanReport(st: DiagState) {
         LazyColumn {
             for (e in withDtcs) {
                 item { Text(e.name, color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp)) }
-                items(st.scan[e.name]!!.dtcs!!) { DtcRow(it) }
+                items(st.scan[e.name]!!.dtcs!!) { DtcRow(it, e.name, diag) }
             }
         }
     }
 }
 
 @Composable
-private fun DtcRow(d: EcuDtc) {
+private fun DtcRow(d: EcuDtc, ecu: String, diag: Diag) {
+    var edit by remember { mutableStateOf(false) }
+    if (edit) DtcTextDialog(d.code, d.text, { edit = false }) { t -> diag.learnDtcText(ecu, d.code, t); edit = false }
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).panel().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(d.code, color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace,
             modifier = Modifier.width(140.dp))
         Text(d.text.ifEmpty { "(no text in the database · SAE group: ${io.obddash.tablet.obd.DtcCodes.group(d.code.take(5)).ifEmpty { "?" }})" },
             color = if (d.text.isEmpty()) C.Grey else C.Text,
             fontSize = 16.sp, modifier = Modifier.weight(1f))
+        TextButton({ edit = true }) { Text(if (d.text.isEmpty()) "Add text" else "Edit text", color = C.Accent, fontSize = 14.sp) }
         Column(horizontalAlignment = Alignment.End) {
             for (s in d.statusText) Text(s, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = when (s) {
                 "failed now", "present" -> C.Danger; "MIL on" -> C.Warn; "pending", "maturing" -> C.Accent; else -> C.Text })
@@ -218,7 +222,7 @@ private fun DtcTab(st: DiagState, diag: Diag, ready: Boolean) {
         Text(st.dtcMsg, color = C.Grey, fontSize = 15.sp)
     }
     Spacer(Modifier.height(6.dp))
-    LazyColumn { items(st.dtcs ?: emptyList()) { DtcRow(it) } }
+    LazyColumn { items(st.dtcs ?: emptyList()) { DtcRow(it, st.ecu!!, diag) } }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text("Clear the DTCs of ${st.ecu}?") },
@@ -266,12 +270,13 @@ private fun DataTab(st: DiagState, diag: Diag, ready: Boolean, kwp: Boolean) {
         }, color = C.Grey, fontSize = 14.sp)
     }
     Spacer(Modifier.height(8.dp))
-    st.read?.let { ReadView(it, diag.fieldsOf(Hex.parse(it.request)!!)) }
+    st.read?.let { ReadView(it, diag.fieldsOf(Hex.parse(it.request)!!), diag) }
 }
 
 @Composable
-private fun ReadView(r: ReadResult, fields: List<io.obddash.tablet.diag.Field>) {
-    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+private fun ReadView(r: ReadResult, fields: List<io.obddash.tablet.diag.Field>, diag: Diag) {
+  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f)) {
             Text("${r.request}  ->  ${if (r.answer.positive) "${r.bytes.size} data bytes" else r.answer.describe()}" +
                 "   ·  #${r.count}  ${java.text.SimpleDateFormat("HH:mm:ss.S", java.util.Locale.ROOT).format(java.util.Date(r.timeMs))}",
@@ -299,16 +304,91 @@ private fun ReadView(r: ReadResult, fields: List<io.obddash.tablet.diag.Field>) 
                 Text("amber = changed in the last answer, cyan = changed before (Live)", color = C.Grey, fontSize = 13.sp)
             }
         }
-        if (fields.isNotEmpty()) Column(Modifier.width(440.dp)) {
-            Text("Fields of this block (? = unverified)", color = C.Grey, fontSize = 14.sp)
-            LazyColumn {
-                items(fields) { f ->
+        if (fields.isNotEmpty()) Column(Modifier.width(380.dp)) {
+            Text("Fields of this block (? = unverified; tap OK? when the value is right on this car)", color = C.Grey, fontSize = 14.sp)
+            Column {
+                for (f in fields) {
                     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                         Text((if (f.unverified) "? " else "") + f.name, color = C.Grey, fontSize = 15.sp, modifier = Modifier.weight(1f), maxLines = 1)
                         Text(if (r.answer.positive) f.format(r.bytes) else "--", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        if (f.unverified && r.answer.positive) Text("  OK?", color = C.Accent, fontSize = 14.sp,
+                            modifier = Modifier.clickable { diag.confirmField(f) })
                     }
                 }
             }
+        }
+    }
+    if (r.answer.positive) Teach(r, diag)
+  }
+}
+
+/**
+ * Teach the car's learned data from the answer on screen: a 22 hh ll / 1A ll request as an
+ * identifier (name + type), a value inside a 21 ll / 22 hh ll block as a field (byte offset after
+ * the echo, length, sign, byte order, scale / offset / unit). Preview from the bytes shown.
+ */
+@Composable
+private fun Teach(r: ReadResult, diag: Diag) {
+    val req = Hex.parse(r.request)?.map { it.toInt() and 0xFF } ?: return
+    val canId = (req.size == 3 && req[0] == 0x22) || (req.size == 2 && req[0] == 0x1A)
+    val canField = (req.size == 2 && req[0] == 0x21) || (req.size == 3 && req[0] == 0x22)
+    if (!canId && !canField || r.bytes.isEmpty()) return
+    var asField by rememberSaveable(r.request) { mutableStateOf(!canId) }
+    var name by rememberSaveable(r.request) { mutableStateOf("") }
+    var type by rememberSaveable(r.request) { mutableStateOf(if (r.bytes.all { (it.toInt() and 0xFF) in 0x20..0x7E }) "ascii" else "hex") }
+    var byte by rememberSaveable(r.request) { mutableStateOf("0") }
+    var len by rememberSaveable(r.request) { mutableStateOf(1) }
+    var signed by rememberSaveable(r.request) { mutableStateOf(false) }
+    var le by rememberSaveable(r.request) { mutableStateOf(false) }
+    var scale by rememberSaveable(r.request) { mutableStateOf("1") }
+    var offset by rememberSaveable(r.request) { mutableStateOf("0") }
+    var unit by rememberSaveable(r.request) { mutableStateOf("") }
+    val sc = scale.toDoubleOrNull(); val of = offset.toDoubleOrNull(); val b = byte.toIntOrNull()
+    val ok = name.isNotBlank() && sc != null && of != null && (!asField || (b != null && b >= 0 && b + len <= r.bytes.size))
+    val preview = when {
+        !ok -> ""
+        asField -> io.obddash.tablet.diag.Field("", req, name, b!! * 8, len * 8, le, signed, false, sc!!, of!!, unit).format(r.bytes)
+        else -> io.obddash.tablet.diag.DataId("", 0, name, type, sc!!, of!!, unit).decode(r.bytes)
+    }
+    Spacer(Modifier.height(12.dp))
+    Column(Modifier.fillMaxWidth().panel().padding(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Save for this car:", color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            if (canId) DashButton("as identifier", if (!asField) C.Accent else C.Btn) { asField = false }
+            if (canField) DashButton("a value in it (field)", if (asField) C.Accent else C.Btn) { asField = true }
+        }
+        val colors = OutlinedTextFieldDefaults.colors(focusedTextColor = C.Text, unfocusedTextColor = C.Text,
+            focusedLabelColor = C.Accent, unfocusedLabelColor = C.Grey)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(name, { name = it }, Modifier.width(240.dp), singleLine = true, label = { Text("name") }, colors = colors)
+            if (asField) {
+                OutlinedTextField(byte, { byte = it.filter(Char::isDigit) }, Modifier.width(90.dp), singleLine = true, label = { Text("byte") }, colors = colors)
+                for (n in listOf(1, 2, 4)) DashButton("$n B", if (len == n) C.Accent else C.Btn) { len = n }
+            } else {
+                var open by remember { mutableStateOf(false) }
+                Box {
+                    DashButton("type: $type ▾", C.Btn) { open = true }
+                    DropdownMenu(open, { open = false }) {
+                        for (t in listOf("hex", "ascii", "u8", "u16", "u32", "s8", "s16", "s32")) DropdownMenuItem({ Text(t) }, { type = t; open = false })
+                    }
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(scale, { scale = it }, Modifier.width(110.dp), singleLine = true, label = { Text("scale") }, colors = colors)
+            OutlinedTextField(offset, { offset = it }, Modifier.width(110.dp), singleLine = true, label = { Text("offset") }, colors = colors)
+            OutlinedTextField(unit, { unit = it }, Modifier.width(110.dp), singleLine = true, label = { Text("unit") }, colors = colors)
+            if (asField) {
+                androidx.compose.material3.Checkbox(signed, { signed = it }); Text("signed", color = C.Text, fontSize = 14.sp)
+                if (len > 1) { androidx.compose.material3.Checkbox(le, { le = it }); Text("little endian", color = C.Text, fontSize = 14.sp) }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            DashButton("Save", C.Accent, enabled = ok) {
+                if (asField) diag.learnField(name, b!!, len, signed, le, sc!!, of!!, unit) else diag.learnId(name, type, sc!!, of!!, unit)
+                name = ""
+            }
+            Text(if (preview.isNotEmpty()) "now: $preview" else "value = raw x scale + offset", color = C.Grey, fontSize = 14.sp)
         }
     }
 }

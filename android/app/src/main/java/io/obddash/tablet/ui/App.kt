@@ -54,6 +54,7 @@ fun App(link: Link, obd: io.obddash.tablet.obd.Obd, dtcs: io.obddash.tablet.obd.
             Sidebar(page) { page = it }
             Column(Modifier.fillMaxSize().padding(10.dp)) {
                 StatusLine(link, profiles)
+                VinBanner(profiles) { page = Page.CAR }
                 Spacer(Modifier.height(8.dp))
                 Box(Modifier.fillMaxSize()) {
                     when (page) {
@@ -108,6 +109,24 @@ private fun StatusLine(link: Link, profiles: io.obddash.tablet.profile.Profiles)
         Spacer(Modifier.width(10.dp))
         Text(text, color = C.Text, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
         car.active?.let { Text("Car: ${it.name}", color = C.Accent, fontSize = 16.sp, maxLines = 1, modifier = Modifier.padding(start = 12.dp)) }
+    }
+}
+
+/** Unknown VIN read at connect: whose car is it? */
+@Composable
+private fun VinBanner(profiles: io.obddash.tablet.profile.Profiles, openCar: () -> Unit) {
+    val st by profiles.state.collectAsState()
+    val pr = st.prompt ?: return
+    val cur = st.active?.name ?: "?"
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).background(C.Btn)
+        .border(1.dp, C.Warn, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val what = listOfNotNull(pr.make, pr.year?.let { "model year $it?" }).joinToString(", ")
+        Text("New car: VIN ${pr.vin}" + (if (what.isNotEmpty()) " ($what)" else "") +
+            if (pr.currentHasOther) ".  \"$cur\" has another VIN." else ".", color = C.Text, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        if (!pr.currentHasOther) DashButton("This is \"$cur\"", C.Accent) { profiles.vinToCurrent() }
+        DashButton("New profile for this car", if (pr.currentHasOther) C.Accent else C.Btn) { profiles.vinToNew(); openCar() }
+        DashButton("Later", C.Btn) { profiles.dismissPrompt() }
     }
 }
 

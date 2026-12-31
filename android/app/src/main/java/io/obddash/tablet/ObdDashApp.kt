@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+private val MAKE_DB = mapOf("Volkswagen" to "vw", "Mercedes-Benz" to "mercedes", "Skoda" to "vw", "Seat" to "vw", "Audi" to "vw")
+
 class ObdDashApp : Application() {
     lateinit var link: Link
         private set
@@ -39,6 +41,12 @@ class ObdDashApp : Application() {
         logger = io.obddash.tablet.logs.Logger(this, link, obd, gps)
         dpf = io.obddash.tablet.dpf.Dpf(this, link, obd, diag)
         logger.tag = { profiles.state.value.active?.slug?.let { "_$it" } ?: "" }
+        profiles.onNewCar = { make ->                                  // e.g. Hyundai -> hyundai.txt, Volkswagen -> vw.txt
+            val names = listOf(make, make.substringBefore(' '), make.substringBefore('-'), MAKE_DB[make] ?: "").filter { it.isNotEmpty() }
+                .map { it.lowercase() + ".txt" }
+            names.firstOrNull { it in diag.state.value.files }?.let { diag.select(it); link.say("Diag database for $make: $it") }
+        }
+        profiles.busy = { obd.running.value || dash.state.value.running || dpf.state.value.running }
         profiles.reload = {
             obd.stop(); dash.stop(); dpf.stop(); diag.stopLive()
             link.reloadProfile(); obd.reloadProfile(); diag.reloadProfile(); dash.reloadProfile(); dpf.reloadProfile()

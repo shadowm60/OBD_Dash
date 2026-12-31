@@ -19,6 +19,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -94,7 +96,7 @@ fun CarPage(profiles: Profiles, obd: Obd, diag: Diag, dash: Dash, dpf: Dpf) {
 
         // ---------------------------------------------------------------- current car
         Column(Modifier.weight(1f).fillMaxHeight().panel().padding(12.dp).verticalScroll(rememberScrollState())) {
-            var e by remember(cur.id) { mutableStateOf(cur) }
+            var e by remember(cur) { mutableStateOf(cur) }
             Text("Current car", color = C.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Field("Name", e.name, Modifier.weight(1f)) { e = e.copy(name = it) }
@@ -107,6 +109,14 @@ fun CarPage(profiles: Profiles, obd: Obd, diag: Diag, dash: Dash, dpf: Dpf) {
                 Field("Engine", e.engine, Modifier.weight(1f)) { e = e.copy(engine = it) }
             }
             Field("Notes", e.notes, Modifier.fillMaxWidth(), single = false) { e = e.copy(notes = it) }
+            Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(st.autoVin, { profiles.setAutoVin(it) }, colors = CheckboxDefaults.colors(checkedColor = C.Accent, uncheckedColor = C.Grey))
+                Text("Recognise the car by its VIN when the adapter connects", color = C.Text, fontSize = 15.sp,
+                    modifier = Modifier.clickable { profiles.setAutoVin(!st.autoVin) })
+                Spacer(Modifier.width(12.dp))
+                DashButton("Read VIN", C.Btn) { profiles.readVinNow() }
+            }
+            if (st.vinStatus.isNotEmpty()) Text(st.vinStatus, color = C.Grey, fontSize = 13.sp, modifier = Modifier.padding(start = 12.dp))
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 DashButton("Save", C.Accent, enabled = e != cur && e.name.isNotBlank()) { profiles.update(e) }
                 Spacer(Modifier.width(12.dp))

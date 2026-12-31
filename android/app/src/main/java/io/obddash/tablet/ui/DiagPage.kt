@@ -87,7 +87,7 @@ fun DiagPage(link: Link, diag: Diag, importDb: () -> Unit, logger: io.obddash.ta
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             EcuList(st, Modifier.width(360.dp).fillMaxHeight()) { diag.openEcu(it) }
             Box(Modifier.weight(1f).fillMaxHeight()) {
-                if (st.ecu != null) EcuPanel(st, diag, ready) { logger.saveReport(st.ecu!!, diag.ecuReport(adapterText)) } else ScanReport(st, diag)
+                if (st.ecu != null) EcuPanel(st, diag, ready, { logger.saveText("seq", st.seqRun?.name ?: "sequence", diag.sequenceReport(adapterText)) }) { logger.saveReport(st.ecu!!, diag.ecuReport(adapterText)) } else ScanReport(st, diag)
             }
         }
     }
@@ -177,17 +177,19 @@ private fun DtcRow(d: EcuDtc, ecu: String, diag: Diag) {
     }
 }
 
-private enum class Tab(val title: String) { INFO("Identification"), DTC("DTCs"), DATA("Read data") }
+private enum class Tab(val title: String) { INFO("Info"), DTC("DTCs"), DATA("Read data"), SEQ("Sequences") }
 
 @Composable
-private fun EcuPanel(st: DiagState, diag: Diag, ready: Boolean, save: () -> Unit) {
+private fun EcuPanel(st: DiagState, diag: Diag, ready: Boolean, saveSeq: () -> Unit, save: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(Tab.INFO) }
     val ecu = st.db?.ecus?.firstOrNull { it.name == st.ecu } ?: return
     val kwp = st.scan[ecu.name]?.proto?.let { it == Proto.KWP } ?: (ecu.protocol == Proto.KWP)
     Column(Modifier.fillMaxSize().panel().padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(ecu.name, color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Text("%03X / %03X  ·  %s".format(ecu.tx, ecu.rx, if (kwp) "KWP" else "UDS"), color = C.Grey, fontSize = 15.sp)
+            Column {
+                Text(ecu.name, color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text("%03X / %03X  ·  %s".format(ecu.tx, ecu.rx, if (kwp) "KWP" else "UDS"), color = C.Grey, fontSize = 13.sp)
+            }
             Spacer(Modifier.weight(1f))
             for (t in Tab.entries) DashButton(t.title, if (t == tab) C.Accent else C.Btn) { tab = t }
             DashButton("Save", C.Btn, enabled = st.ident.isNotEmpty() || st.dtcs != null) { save() }
@@ -209,6 +211,7 @@ private fun EcuPanel(st: DiagState, diag: Diag, ready: Boolean, save: () -> Unit
             }
             Tab.DTC -> DtcTab(st, diag, ready)
             Tab.DATA -> DataTab(st, diag, ready, kwp)
+            Tab.SEQ -> SeqTab(st, diag, ready, kwp, saveSeq)
         }
     }
 }
@@ -390,5 +393,96 @@ private fun Teach(r: ReadResult, diag: Diag) {
             }
             Text(if (preview.isNotEmpty()) "now: $preview" else "value = raw x scale + offset", color = C.Grey, fontSize = 14.sp)
         }
+    }
+}
+
+/**
+ * Saved read sequences of this car for the open ECU: list (Run / Edit / Delete), editor (one
+ * request per line, "| label" optional; F190 / 01 shortcuts as on Read data), results of the run.
+ */
+@Composable
+private fun SeqTab(st: DiagState, diag: Diag, ready: Boolean, kwp: Boolean, saveReport: () -> Unit) {
+    val ecu = st.ecu ?: return
+    val mine = st.sequences.filter { it.ecu == ecu }
+    var editing by remember(ecu) { mutableStateOf<io.obddash.tablet.diag.Sequence?>(null) }
+    var creating by remember(ecu) { mutableStateOf(false) }
+    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.width(380.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
+            if (creating || editing != null) SeqEditor(ecu, editing, kwp, diag) { creating = false; editing = null }
+            else {
+                DashButton("New sequence", C.Accent) { creating = true }
+                Spacer(Modifier.height(6.dp))
+                if (mine.isEmpty()) Text("A sequence runs several read requests on this ECU with one button, e.g. 10 03, then 22 F1 90, " +
+                    "then 21 01, once or repeated. Saved for this car. Only read requests are allowed.", color = C.Grey, fontSize = 14.sp)
+                for (s in mine) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 3.dp).panel().padding(8.dp)) {
+                        Text(s.name, color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text("${s.steps.size} requests" + if (s.repeatS > 0) ", every ${s.repeatS} s" else ", once",
+                            color = C.Grey, fontSize = 13.sp)
+                        Text(s.steps.joinToString("  ·  ") { Hex.of(it.request) }, color = C.Grey, fontSize = 13.sp, maxLines = 2)
+                        Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val running = st.seqRun?.running == true && st.seqRun.name == s.name
+                            if (running) DashButton("Stop", C.Danger) { diag.stopLive() }
+                            else DashButton("Run", C.Ok, enabled = ready) { diag.runSequence(s) }
+                            DashButton("Edit", C.Btn) { editing = s }
+                            TextButton({ diag.deleteSequence(s) }) { Text("Delete", color = C.Danger, fontSize = 14.sp) }
+                        }
+                    }
+                }
+            }
+        }
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            val r = st.seqRun?.takeIf { it.ecu == ecu }
+            if (r == null) { Text("Results show here.", color = C.Grey, fontSize = 15.sp); return@Column }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(r.name, color = C.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text((if (r.running) "running · " else "") + "round ${r.round} · " +
+                        java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date(r.timeMs)), color = C.Grey, fontSize = 14.sp)
+                }
+                if (r.running) DashButton("Stop", C.Danger) { diag.stopLive() }
+                DashButton("Save", C.Btn, enabled = r.results.isNotEmpty()) { saveReport() }
+            }
+            LazyColumn(Modifier.padding(top = 6.dp)) {
+                items(r.results) { x ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 3.dp).panel().padding(8.dp)) {
+                        Row {
+                            Text(x.request, color = C.Text, fontSize = 15.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(110.dp))
+                            Text(x.label, color = C.Grey, fontSize = 15.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                        }
+                        Text(x.answer, color = if (x.ok) C.Grey else C.Warn, fontSize = 13.sp, fontFamily = FontFamily.Monospace, maxLines = 3)
+                        for (l in x.lines) Text(l, color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeqEditor(ecu: String, old: io.obddash.tablet.diag.Sequence?, kwp: Boolean, diag: Diag, done: () -> Unit) {
+    var name by remember(old) { mutableStateOf(old?.name ?: "") }
+    var repeat by remember(old) { mutableStateOf((old?.repeatS ?: 0).toString()) }
+    var lines by remember(old) { mutableStateOf(old?.steps?.joinToString("\n") { Hex.of(it.request) + if (it.label.isNotEmpty()) " | ${it.label}" else "" }
+        ?: if (kwp) "10 81 | KWP session\n21 01 | block 1" else "10 03 | extended session\n22 F1 90 | VIN") }
+    var err by remember(old) { mutableStateOf("") }
+    val colors = OutlinedTextFieldDefaults.colors(focusedTextColor = C.Text, unfocusedTextColor = C.Text,
+        focusedLabelColor = C.Accent, unfocusedLabelColor = C.Grey)
+    Text(if (old == null) "New sequence for $ecu" else "Edit ${old.name}", color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("name") }, colors = colors)
+    OutlinedTextField(repeat, { repeat = it.filter(Char::isDigit).take(4) }, Modifier.width(220.dp), singleLine = true,
+        label = { Text("repeat every s (0 = once)") }, colors = colors)
+    OutlinedTextField(lines, { lines = it }, Modifier.fillMaxWidth().height(220.dp),
+        label = { Text("one request per line, | label") }, colors = colors,
+        textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 15.sp))
+    if (err.isNotEmpty()) Text(err, color = C.Warn, fontSize = 14.sp)
+    Text("Read requests only: 22 / 21 / 1A / 19 / 18 / 09 / 01 / 3E, sessions 10 01 / 03 / 81. Session requests run once, also when repeating.",
+        color = C.Grey, fontSize = 13.sp)
+    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        DashButton("Save", C.Accent) {
+            val e = diag.saveSequence(name, ecu, repeat.toIntOrNull() ?: 0, lines, old?.name)
+            if (e == null) done() else err = e
+        }
+        DashButton("Cancel", C.Btn) { done() }
     }
 }

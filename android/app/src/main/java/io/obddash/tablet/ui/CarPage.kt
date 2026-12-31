@@ -139,19 +139,22 @@ fun CarPage(profiles: Profiles, obd: Obd, diag: Diag, dash: Dash, dpf: Dpf, logg
             Info("DPF", if (dpfSt.lastRegenEnd > 0) "last regen seen: " + java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.ROOT)
                 .format(java.util.Date(dpfSt.lastRegenEnd)) else "no regen seen yet")
             Info("Learned on this car", diagSt.learnedInfo)
+            Info("Read sequences", if (diagSt.sequences.isEmpty()) "none (Diag > ECU > Sequences)" else
+                diagSt.sequences.joinToString(", ") { "${it.name} (${it.ecu})" })
+            val anything = diagSt.learnedInfo != "nothing learned yet" || diagSt.sequences.isNotEmpty()
             var forget by remember { mutableStateOf(false) }
             Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.width(170.dp))
-                DashButton("Export learned file", C.Btn, enabled = diagSt.learnedInfo != "nothing learned yet") {
+                DashButton("Export learned file", C.Btn, enabled = anything) {
                     val n = diag.exportLearned(logger.dir, "learned_${cur.slug}.txt"); logger.refresh()
                     if (n != null) profiles.note("saved $n in the logs folder (Logs page: Share)")
                 }
-                DashButton("Delete learned data", C.Danger, enabled = diagSt.learnedInfo != "nothing learned yet") { forget = true }
+                DashButton("Delete learned data", C.Danger, enabled = anything) { forget = true }
             }
             if (forget) AlertDialog(
                 onDismissRequest = { forget = false },
                 title = { Text("Delete what was learned on ${cur.name}?") },
-                text = { Text("ECU protocols, saved identifiers / fields, confirmed fields and own DTC texts of this car. The database files stay.") },
+                text = { Text("ECU protocols, saved identifiers / fields, confirmed fields, own DTC texts and read sequences of this car. The database files stay.") },
                 confirmButton = { TextButton({ diag.forgetLearned(); forget = false }) { Text("Delete", color = C.Danger) } },
                 dismissButton = { TextButton({ forget = false }) { Text("Cancel") } },
                 containerColor = C.Panel, titleContentColor = C.Text, textContentColor = C.Text,

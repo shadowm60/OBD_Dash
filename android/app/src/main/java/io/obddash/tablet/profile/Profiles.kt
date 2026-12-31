@@ -174,6 +174,9 @@ class Profiles(private val context: Context, private val link: Link) {
     /** The car's learned diagnostic data (overlays the chosen database file). */
     fun learnedFile(id: Int = prefs.getInt("current", _st.value.current)) = java.io.File(context.filesDir, "learned/car$id.txt")
 
+    /** The car's saved read sequences. */
+    fun sequencesFile(id: Int = prefs.getInt("current", _st.value.current)) = java.io.File(context.filesDir, "learned/car${id}_seq.txt")
+
     // ------------------------------------------------------------------ settings copies
 
     private fun live(group: String) = context.getSharedPreferences(group, Context.MODE_PRIVATE)
@@ -243,6 +246,7 @@ class Profiles(private val context: Context, private val link: Link) {
             context.deleteSharedPreferences("p${id}_$g")
         }
         learnedFile(id).delete()
+        sequencesFile(id).delete()
         publish("deleted $name")
         link.say("Profile deleted: $name")
     }

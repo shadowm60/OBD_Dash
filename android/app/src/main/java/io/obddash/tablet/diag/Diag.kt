@@ -46,6 +46,11 @@ data class EcuDtc(val code: String, val text: String, val status: Int, val statu
 data class ReadResult(val request: String, val answer: Answer, val header: Int, val bytes: ByteArray,
                       val changedNow: Set<Int>, val changedBefore: Set<Int>, val count: Int, val timeMs: Long)
 
+/** One step of a sequence run: what was sent, the answer, decoded lines (fields / identifier / text). */
+data class SeqResult(val request: String, val label: String, val ok: Boolean, val answer: String, val lines: List<String>)
+
+data class SeqRun(val name: String, val ecu: String, val results: List<SeqResult>, val running: Boolean, val round: Int, val timeMs: Long)
+
 data class DiagState(
     val files: List<String> = emptyList(),
     val file: String = "",
@@ -62,6 +67,8 @@ data class DiagState(
     val message: String = "",
     val session: String = "",                       // "" = default session
     val learnedInfo: String = "",                   // what this car's learned file holds
+    val sequences: List<Sequence> = emptyList(),    // this car's read sequences (all ECUs)
+    val seqRun: SeqRun? = null,
 )
 
 /**
@@ -107,7 +114,7 @@ class Diag(private val context: Context, private val link: Link) {
         learned = loadLearned()
         prefs.edit().putString("file", name).apply()
         val merged = db?.let { DiagDb.merge(it, learned) }
-        _st.update { DiagState(files = it.files, file = name, db = merged, dbError = err, learnedInfo = learnedInfo(),
+        _st.update { DiagState(files = it.files, file = name, db = merged, dbError = err, learnedInfo = learnedInfo(), sequences = loadSequences(),
             message = if (db != null) "${db.ecus.size} ECUs, ${db.dids.size} DIDs, ${db.fields.size} fields, ${db.dtcs.size} DTC texts" +
                 (if (!learned.isEmpty) " + learned on this car" else "") else err) }
     }
@@ -122,6 +129,9 @@ class Diag(private val context: Context, private val link: Link) {
     var learnedFile: () -> File? = { null }
     private var base: DiagDb? = null
     private var learned: DiagDb = DiagDb.EMPTY
+    /** Set by the app: this car's sequences file. */
+    var sequencesFile: () -> File? = { null }
+    private var seqJob: Job? = null
 
     // after every property above (select() uses them)
     init { refreshFiles(); select(prefs.getString("file", null) ?: "generic.txt") }
@@ -216,13 +226,16 @@ class Diag(private val context: Context, private val link: Link) {
     /** Car page: copy of the learned file into the logs folder (to share / open in the PC tool). */
     fun exportLearned(dir: File, name: String): String? {
         val f = learnedFile() ?: return null
-        if (!f.exists()) return null
-        f.copyTo(File(dir, name), overwrite = true)
+        val s = sequencesFile()
+        if (!f.exists() && s?.exists() != true) return null
+        if (f.exists()) f.copyTo(File(dir, name), overwrite = true)
+        if (s?.exists() == true) s.copyTo(File(dir, name.removeSuffix(".txt") + "_sequences.txt"), overwrite = true)
         return name
     }
 
     fun forgetLearned() {
         learnedFile()?.delete()
+        sequencesFile()?.delete()
         select(_st.value.file)
         link.say("Diag: learned data of this car deleted")
     }
@@ -422,15 +435,125 @@ class Diag(private val context: Context, private val link: Link) {
 
     fun stopLive() {
         liveJob?.cancel(); liveJob = null
-        _st.update { it.copy(live = false) }
+        seqJob?.cancel(); seqJob = null
+        _st.update { it.copy(live = false, seqRun = it.seqRun?.copy(running = false)) }
     }
 
-    private suspend fun readOnce(req: ByteArray) {
-        val ecu = ecuByName(_st.value.ecu) ?: return
+    // ------------------------------------------------------------------ read sequences (per car)
+
+
+    private fun loadSequences(): List<Sequence> {
+        val f = sequencesFile() ?: return emptyList()
+        if (!f.exists()) return emptyList()
+        return try { Sequences.parse(f.readText()) } catch (e: Exception) {
+            link.say("Diag: sequences file ${f.name} not readable (${e.message}), ignored"); emptyList()
+        }
+    }
+
+    private fun storeSequences(l: List<Sequence>) {
+        val f = sequencesFile() ?: return _st.update { it.copy(message = "no car profile") }
+        f.parentFile?.mkdirs(); f.writeText(Sequences.dump(l))
+        _st.update { it.copy(sequences = l) }
+    }
+
+    /**
+     * Saves [s] (replaces the one of the same ECU named [replace] or [s].name). [lines]: one
+     * request per line ("22 F1 90 | label"; the Read data shortcuts F190 / 01 work too).
+     * Returns an error text, or null when saved.
+     */
+    fun saveSequence(name: String, ecu: String, repeatS: Int, lines: String, replace: String? = null): String? {
+        if (name.isBlank()) return "a name is needed"
+        val steps = ArrayList<SeqStep>()
+        for ((i, l) in lines.lines().withIndex()) {
+            val t = l.substringBefore('#').trim(); if (t.isEmpty()) continue
+            val req = t.substringBefore('|').trim(); val label = t.substringAfter('|', "").trim()
+            val r = requestFor(req.uppercase()) ?: return "line ${i + 1}: '$req' is not a read request"
+            steps += SeqStep(r, Sequences.clean(label))
+        }
+        if (steps.isEmpty()) return "no requests"
+        val s = Sequence(Sequences.clean(name), ecu, repeatS.coerceIn(0, 3600), steps)
+        val old = _st.value.sequences.filterNot { it.ecu == ecu && (it.name.equals(replace ?: s.name, true) || it.name.equals(s.name, true)) }
+        storeSequences(old + s)
+        link.say("Diag: sequence '${s.name}' saved for $ecu (${steps.size} requests)")
+        return null
+    }
+
+    fun deleteSequence(s: Sequence) {
+        storeSequences(_st.value.sequences.filterNot { it.ecu == s.ecu && it.name == s.name })
+        if (_st.value.seqRun?.name == s.name) _st.update { it.copy(seqRun = null) }
+    }
+
+    /** Runs the steps in order on the open ECU; repeats every [Sequence.repeatS] s until stopped (session steps only in round 1). */
+    fun runSequence(s: Sequence) {
+        stopLive()
+        val ecu = ecuByName(s.ecu) ?: return _st.update { it.copy(message = "ECU ${s.ecu} is not in this database") }
+        if (link.elm == null) return _st.update { it.copy(message = "connect the adapter first (Adapter page)") }
+        link.say("Diag: sequence '${s.name}' on ${s.ecu}" + if (s.repeatS > 0) " (every ${s.repeatS} s)" else "")
+        seqJob = scope.launch {
+            var round = 0
+            try {
+                do {
+                    val t0 = System.currentTimeMillis(); round++
+                    // the previous round stays on screen, each step is replaced when its answer comes
+                    val res = ArrayList(_st.value.seqRun?.takeIf { round > 1 && it.name == s.name && it.results.size == s.steps.size }?.results
+                        ?: emptyList())
+                    for ((i, st) in s.steps.withIndex()) {
+                        if (round > 1 && st.request[0] == 0x10.toByte()) continue            // session already open
+                        val a = askTracked(ecu, st.request)
+                        val x = SeqResult(Hex.of(st.request), st.label, a.positive, a.describe(), decode(ecu, st.request, a))
+                        if (i < res.size) res[i] = x else res += x
+                        _st.update { it.copy(seqRun = SeqRun(s.name, s.ecu, res.toList(), true, round, System.currentTimeMillis())) }
+                    }
+                    if (round == 1) link.say("Diag: sequence '${s.name}': ${res.count { it.ok }} of ${res.size} answered")
+                    if (s.repeatS > 0) delay(maxOf(100L, s.repeatS * 1000L - (System.currentTimeMillis() - t0)))
+                } while (s.repeatS > 0 && isActive)
+            } finally {
+                _st.update { it.copy(seqRun = it.seqRun?.copy(running = false)) }
+            }
+        }
+    }
+
+    /** Readable lines for an answer: fields of the block, the identifier from the database, or text. */
+    private fun decode(ecu: Ecu, req: ByteArray, a: Answer): List<String> {
+        val d = a.data ?: return emptyList()
+        val sid = req[0].toInt() and 0xFF
+        val head = when (sid) { 0x22 -> 3; 0x21, 0x1A, 0x09, 0x01 -> 2; 0x19 -> 2; else -> 1 }.coerceAtMost(req.size)
+        val bytes = if (d.size >= head) d.copyOfRange(head, d.size) else ByteArray(0)
+        val db = _st.value.db ?: return emptyList()
+        val out = ArrayList<String>()
+        val r = req.map { it.toInt() and 0xFF }
+        for (f in db.fieldsFor(ecu, r)) out += "${if (f.unverified) "? " else ""}${f.name} = ${f.format(bytes)}"
+        if (sid == 0x22 && req.size == 3) db.didsFor(ecu).firstOrNull { it.id == (r[1] shl 8 or r[2]) }?.let { out += "${it.name} = ${it.decode(bytes)}" }
+        if (sid == 0x1A && req.size == 2) db.kwpIdsFor(ecu).firstOrNull { it.id == r[1] }?.let { out += "${it.name} = ${it.decode(bytes)}" }
+        if (out.isEmpty() && bytes.isNotEmpty() && bytes.all { (it.toInt() and 0xFF) in 0x20..0x7E || it == 0.toByte() })
+            out += "text: " + String(bytes, Charsets.ISO_8859_1).trimEnd(' ', '\u0000')
+        return out
+    }
+
+    /** Text of the last run, for a saved report. */
+    fun sequenceReport(adapter: String): String {
+        val r = _st.value.seqRun ?: return ""
+        val b = header("sequence ${r.name} (${r.ecu})", adapter)
+        b.append("Round ${r.round}, ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date(r.timeMs))}\n\n")
+        for (x in r.results) {
+            b.append("${x.request}${if (x.label.isNotEmpty()) "  (${x.label})" else ""}\n  -> ${x.answer}\n")
+            for (l in x.lines) b.append("     $l\n")
+        }
+        return b.toString()
+    }
+
+    /** ask() + session tracking (10 03 starts the keepalive, 10 01 / 10 81 ends it). */
+    private suspend fun askTracked(ecu: Ecu, req: ByteArray): Answer {
         val a = ask(ecu, req)
         if (req.size == 2 && req[0] == 0x10.toByte() && a.positive) {
             if (req[1] == 0x01.toByte() || req[1] == 0x81.toByte()) stopSession() else startSession(ecu, req[1].toInt() and 0xFF)
         }
+        return a
+    }
+
+    private suspend fun readOnce(req: ByteArray) {
+        val ecu = ecuByName(_st.value.ecu) ?: return
+        val a = askTracked(ecu, req)
         val head = when (req[0].toInt() and 0xFF) { 0x22 -> 3; 0x21, 0x1A, 0x09, 0x01 -> 2; 0x19 -> 2; else -> 1 }
             .coerceAtMost(req.size)
         val bytes = a.data?.let { if (it.size >= head) it.copyOfRange(head, it.size) else ByteArray(0) } ?: ByteArray(0)

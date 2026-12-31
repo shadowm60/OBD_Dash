@@ -209,9 +209,12 @@ class Logger(context: Context, private val link: Link, private val obd: Obd, pri
     // ------------------------------------------------------------------ reports, files
 
     /** dtc_<what>_<date>.txt; returns the file name. */
-    fun saveReport(what: String, text: String): String {
+    fun saveReport(what: String, text: String): String = saveText("dtc", what, text)
+
+    /** <prefix>_<what>_<date>.txt (dtc_ reports, seq_ sequence results); returns the file name. */
+    fun saveText(prefix: String, what: String, text: String): String {
         val safe = what.replace(Regex("[^A-Za-z0-9_-]"), "_")
-        val name = "dtc_${safe}_${stamp()}${tag()}.txt"
+        val name = "${prefix}_${safe}_${stamp()}${tag()}.txt"
         File(dir, name).writeText(text)
         link.say("Saved $name")
         refresh()

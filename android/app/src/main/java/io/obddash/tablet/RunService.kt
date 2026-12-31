@@ -28,7 +28,10 @@ class RunService : Service() {
         val text = intent?.getStringExtra(EXTRA_TEXT) ?: "running"
         val n = notification(text)
         try {
-            if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            // type location while GPS logs, so positions keep coming with the screen off
+            val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                (if (intent?.getBooleanExtra(EXTRA_LOCATION, false) == true) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
+            if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, type)
             else startForeground(ID, n)
         } catch (e: Exception) {
             (application as ObdDashApp).link.say("background running refused by Android: ${e.message}")
@@ -67,12 +70,13 @@ class RunService : Service() {
         private const val ID = 1
         private const val CHANNEL = "run"
         private const val EXTRA_TEXT = "text"
+        private const val EXTRA_LOCATION = "location"
 
         /** text = what runs ("OBD polling, logging"); null = stop the service. */
-        fun update(context: Context, text: String?) {
+        fun update(context: Context, text: String?, location: Boolean = false) {
             val i = Intent(context, RunService::class.java)
             if (text == null) { context.stopService(i); return }
-            i.putExtra(EXTRA_TEXT, text)
+            i.putExtra(EXTRA_TEXT, text).putExtra(EXTRA_LOCATION, location)
             try {
                 if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i) else context.startService(i)
             } catch (e: Exception) {

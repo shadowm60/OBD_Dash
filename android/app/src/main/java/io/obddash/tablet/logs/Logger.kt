@@ -42,6 +42,7 @@ data class LogState(
  * Log files like the dash's datalog, in the app's folder on the tablet storage
  * (Android/data/io.obddash.tablet/files/logs, also reachable over USB):
  * par_<date>.csv  OBD values every 200 ms while OBD runs (new file per start / selection change),
+ *                 with "GPS in logs" on also lat / lon / alt / GPS speed / heading / accuracy columns,
  * can_<date>.log  candump format, every frame the adapter sent / reported (requests, answers, monitor),
  * evt_<date>.txt  what the app did: connect / lose the adapter (with the BLE reason), OBD phases,
  *                 timeouts, NO DATA, adapter errors, 10 s statistics, Diag / Dash jobs (own switch, on by default),
@@ -49,7 +50,7 @@ data class LogState(
  * Times: Unix seconds (the tablet's clock), as the dash once its clock is set.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class Logger(context: Context, private val link: Link, private val obd: Obd) {
+class Logger(context: Context, private val link: Link, private val obd: Obd, private val gps: Gps) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val io = Dispatchers.IO.limitedParallelism(1)          // one writer thread, keeps order
     private val prefs = context.getSharedPreferences("logs", Context.MODE_PRIVATE)
@@ -61,6 +62,7 @@ class Logger(context: Context, private val link: Link, private val obd: Obd) {
 
     private var par: BufferedWriter? = null
     private var parCols: List<Int> = emptyList()
+    private var parGps = false
     private var parJob: Job? = null
     private var can: BufferedWriter? = null
     private var evt: BufferedWriter? = null
@@ -88,6 +90,8 @@ class Logger(context: Context, private val link: Link, private val obd: Obd) {
         if (_st.value.logCan) openCan()
         // parameter log follows OBD: open on start, close on stop
         scope.launch { obd.running.collect { run -> if (run && _st.value.logParams) openPar() else if (!run) closePar() } }
+        // GPS switched on / off while a par_ file is open: new file with / without the GPS columns
+        scope.launch { gps.state.collect { g -> if (par != null && g.enabled != parGps) openPar() } }
         // flush every 2 s (the dash syncs every 2 s)
         scope.launch { while (isActive) { delay(2000); val ws = listOfNotNull(par, can, evt); scope.launch(io) { for (w in ws) try { w.flush() } catch (_: java.io.IOException) {} } } }
         refresh()
@@ -118,8 +122,8 @@ class Logger(context: Context, private val link: Link, private val obd: Obd) {
         val cols = Pids.all.filter { it.pid in obd.selected.value && (obd.status.value.supported.isEmpty() || it.pid in obd.status.value.supported) }
         val name = "par_${stamp()}.csv"
         val w = File(dir, name).bufferedWriter()
-        par = w; parCols = cols.map { it.pid }
-        val head = "time_s,local_time" + cols.joinToString("") { p -> if (p.unit.isNotEmpty()) ",${p.name} [${p.unit}]" else ",${p.name}" } + "\n"
+        par = w; parCols = cols.map { it.pid }; parGps = gps.state.value.enabled
+        val head = "time_s,local_time" + (if (parGps) Gps.HEADER else "") + cols.joinToString("") { p -> if (p.unit.isNotEmpty()) ",${p.name} [${p.unit}]" else ",${p.name}" } + "\n"
         put(w, head)
         _st.update { it.copy(parFile = name, parRows = 0) }
         link.say("Log: $name")
@@ -137,6 +141,7 @@ class Logger(context: Context, private val link: Link, private val obd: Obd) {
                 val t = System.currentTimeMillis()
                 val v = obd.values.value
                 val row = StringBuilder(unix(t).dropLast(3)).append(',').append(clock.format(Date(t)))
+                if (parGps) row.append(Gps.cells(gps.current(t)))
                 for (pid in parCols) {
                     row.append(',')
                     val s = v[pid]
@@ -223,12 +228,16 @@ class Logger(context: Context, private val link: Link, private val obd: Obd) {
         val cols = Pids.all.filter { it.pid in snap.pids }
         val col = HashMap<Int, Int>().apply { cols.forEachIndexed { i, p -> put(p.pid, i) } }
         val name = "obd_${stamp()}.csv"
+        val fixes = gps.snapshot()
+        val withGps = fixes.isNotEmpty()
+        val maxAge = gps.maxAge()
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             val clock = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT)
             File(dir, name).bufferedWriter().use { w ->
-                w.write("time_s,local_time,session" + cols.joinToString("") { p -> if (p.unit.isNotEmpty()) ",${p.name} [${p.unit}]" else ",${p.name}" } + "\n")
+                w.write("time_s,local_time,session" + (if (withGps) Gps.HEADER else "") + cols.joinToString("") { p -> if (p.unit.isNotEmpty()) ",${p.name} [${p.unit}]" else ",${p.name}" } + "\n")
                 val row = arrayOfNulls<String>(cols.size)
                 var i = 0
+                var j = -1                                             // latest fix at or before the row
                 while (i < snap.size) {
                     val t = snap.time[i]
                     java.util.Arrays.fill(row, null)
@@ -237,6 +246,10 @@ class Logger(context: Context, private val link: Link, private val obd: Obd) {
                         row[c] = cols[c].format(snap.value[i]); i++
                     }
                     w.write(unix(t).dropLast(3)); w.write(","); w.write(clock.format(Date(t))); w.write(","); w.write(snap.session(t).toString())
+                    if (withGps) {
+                        while (j + 1 < fixes.size && fixes[j + 1].timeMs <= t) j++
+                        w.write(Gps.cells(if (j >= 0 && t - fixes[j].timeMs <= maxAge) fixes[j] else null))
+                    }
                     for (x in row) { w.write(","); if (x != null) w.write(x) }
                     w.write("\n")
                 }
@@ -244,6 +257,7 @@ class Logger(context: Context, private val link: Link, private val obd: Obd) {
         }
         val from = snap.time.first(); val to = snap.time.last()
         link.say("Exported $name: ${snap.size} values of ${cols.size} PIDs, ${snap.sessionStarts.size} session(s), ${(to - from) / 1000} s" +
+            (if (withGps) ", ${fixes.size} GPS positions" else "") +
             if (snap.dropped > 0) ", oldest ${snap.dropped} values dropped (buffer full)" else "")
         refresh()
         _st.update { it.copy(message = "exported $name") }

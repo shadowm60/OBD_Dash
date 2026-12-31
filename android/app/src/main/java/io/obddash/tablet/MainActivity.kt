@@ -21,6 +21,14 @@ class MainActivity : ComponentActivity() {
     private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         checkReady()
     }
+    /** GPS in logs: asked when the switch is turned on (Android 10 usually has it already from the BLE scan). */
+    private val gpsPerm = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        val app = application as ObdDashApp
+        if (r[Manifest.permission.ACCESS_FINE_LOCATION] == true) app.gps.setEnabled(true)
+        else app.link.say("GPS: location permission refused, positions are not logged")
+        checkReady()
+    }
+    private fun askGps() = gpsPerm.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
     private val btLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         checkReady()
     }
@@ -46,7 +54,7 @@ class MainActivity : ComponentActivity() {
         val dtcs = (application as ObdDashApp).dtcs
         val diag = (application as ObdDashApp).diag
         setContent { App(link, obd, dtcs, diag, { pickDb.launch(arrayOf("text/*", "application/octet-stream")) },
-            (application as ObdDashApp).dash, { pickDbc.launch(arrayOf("*/*")) }, (application as ObdDashApp).logger, (application as ObdDashApp).dpf, problem.value, ::fixProblem) }
+            (application as ObdDashApp).dash, { pickDbc.launch(arrayOf("*/*")) }, (application as ObdDashApp).logger, (application as ObdDashApp).dpf, (application as ObdDashApp).gps, ::askGps, problem.value, ::fixProblem) }
         checkReady()
     }
 

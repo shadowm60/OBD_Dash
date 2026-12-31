@@ -22,6 +22,8 @@ class ObdDashApp : Application() {
         private set
     lateinit var dpf: io.obddash.tablet.dpf.Dpf
         private set
+    lateinit var gps: io.obddash.tablet.logs.Gps
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -30,18 +32,23 @@ class ObdDashApp : Application() {
         dtcs = io.obddash.tablet.obd.Dtcs(this, link)
         diag = io.obddash.tablet.diag.Diag(this, link)
         dash = io.obddash.tablet.dash.Dash(this, link)
-        logger = io.obddash.tablet.logs.Logger(this, link, obd)
+        gps = io.obddash.tablet.logs.Gps(this, link)
+        logger = io.obddash.tablet.logs.Logger(this, link, obd, gps)
         dpf = io.obddash.tablet.dpf.Dpf(this, link, obd, diag)
         // background running (RunService) while OBD polls or the Dash monitors
         val scope = kotlinx.coroutines.MainScope()
         scope.launch { obd.running.collect { if (it) dpf.stop() } }          // one poller on the adapter at a time
+        // GPS receiver only while OBD polls and "GPS in logs" is on (battery); OBD Clear drops the positions too
+        scope.launch { combine(obd.running, gps.state.map { it.enabled }.distinctUntilChanged()) { o, g -> o && g }
+            .distinctUntilChanged().collect { gps.setActive(it) } }
+        scope.launch { obd.recorded.collect { if (it == 0 && !obd.running.value) gps.clear() } }
         scope.launch {
             combine(obd.running, dash.state.map { it.running }.distinctUntilChanged(), logger.state.map { it.parFile.isNotEmpty() || it.canFile.isNotEmpty() }.distinctUntilChanged(),
-                    dpf.state.map { it.running }.distinctUntilChanged()) { o, d, l, f ->
+                    dpf.state.map { it.running }.distinctUntilChanged(), gps.state.map { it.active }.distinctUntilChanged()) { o, d, l, f, g ->
                 if (!o && !d && !f) null else listOfNotNull(if (o) "OBD polling" else null, if (d) "Dash monitor" else null, if (f) "DPF monitor" else null,
-                    if (l) "logging to files" else null).joinToString(", ") + " (tap to open)"
+                    if (l) "logging to files" else null, if (g) "GPS" else null).joinToString(", ") + " (tap to open)"
             }.distinctUntilChanged().drop(1).collect { text ->              // drop(1): nothing runs at start
-                RunService.update(this@ObdDashApp, text)
+                RunService.update(this@ObdDashApp, text, location = gps.state.value.active)
                 link.say(if (text == null) "background running: off" else "background running: on ($text)")
             }
         }

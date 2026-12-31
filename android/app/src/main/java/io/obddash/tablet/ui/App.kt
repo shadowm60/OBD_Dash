@@ -46,7 +46,7 @@ enum class Page(val title: String, val step: String?) {
 }
 
 @Composable
-fun App(link: Link, obd: io.obddash.tablet.obd.Obd, dtcs: io.obddash.tablet.obd.Dtcs, diag: io.obddash.tablet.diag.Diag, importDb: () -> Unit, dash: io.obddash.tablet.dash.Dash, importDbc: () -> Unit, logger: io.obddash.tablet.logs.Logger, dpf: io.obddash.tablet.dpf.Dpf, problem: String?, fixProblem: () -> Unit) {
+fun App(link: Link, obd: io.obddash.tablet.obd.Obd, dtcs: io.obddash.tablet.obd.Dtcs, diag: io.obddash.tablet.diag.Diag, importDb: () -> Unit, dash: io.obddash.tablet.dash.Dash, importDbc: () -> Unit, logger: io.obddash.tablet.logs.Logger, dpf: io.obddash.tablet.dpf.Dpf, gps: io.obddash.tablet.logs.Gps, askGps: () -> Unit, problem: String?, fixProblem: () -> Unit) {
     DashTheme {
         var page by rememberSaveable { mutableStateOf(Page.ADAPTER) }
         Row(Modifier.fillMaxSize().background(C.Bg).systemBarsPadding()) {
@@ -62,7 +62,7 @@ fun App(link: Link, obd: io.obddash.tablet.obd.Obd, dtcs: io.obddash.tablet.obd.
                         Page.DIAG -> DiagPage(link, diag, importDb, logger)
                         Page.DASH -> DashPage(link, dash, obd, importDbc)
                         Page.DPF -> DpfPage(link, dpf, diag)
-                        Page.LOGS -> LogsPage(logger)
+                        Page.LOGS -> LogsPage(logger, gps, askGps)
                     }
                 }
             }

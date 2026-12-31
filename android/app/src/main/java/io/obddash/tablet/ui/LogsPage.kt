@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import io.obddash.tablet.logs.Gps
 import io.obddash.tablet.logs.Logger
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -48,8 +49,9 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun LogsPage(logger: Logger) {
+fun LogsPage(logger: Logger, gps: Gps, askGps: () -> Unit) {
     val st by logger.state.collectAsState()
+    val g by gps.state.collectAsState()
     val ctx = LocalContext.current
     val sel = remember { mutableStateListOf<String>() }
     var view by remember { mutableStateOf<String?>(null) }
@@ -69,6 +71,29 @@ fun LogsPage(logger: Logger) {
                 Spacer(Modifier.width(24.dp))
                 Checkbox(st.logEvents, { logger.setLogEvents(it) }, colors = CheckboxDefaults.colors(checkedColor = C.Accent, uncheckedColor = C.Grey))
                 Text("Log events (evt_ .txt)", color = C.Text, fontSize = 16.sp, modifier = Modifier.clickable { logger.setLogEvents(!st.logEvents) })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(g.enabled, { on -> if (on && !gps.hasPermission()) askGps() else gps.setEnabled(on) },
+                    colors = CheckboxDefaults.colors(checkedColor = C.Accent, uncheckedColor = C.Grey))
+                Text("GPS in logs (position columns in par_ and the OBD export)", color = C.Text, fontSize = 16.sp,
+                    modifier = Modifier.clickable { if (!g.enabled && !gps.hasPermission()) askGps() else gps.setEnabled(!g.enabled) })
+                Spacer(Modifier.width(16.dp))
+                Text("every", color = C.Grey, fontSize = 15.sp)
+                for (s in listOf(1, 2, 5, 10)) {
+                    Spacer(Modifier.width(6.dp))
+                    DashButton("$s s", if (g.intervalS == s) C.Accent else C.Btn, enabled = g.enabled) { gps.setInterval(s) }
+                }
+                Spacer(Modifier.width(16.dp))
+                val now = System.currentTimeMillis()
+                Text(when {
+                    !g.enabled -> "GPS off (no battery used)"
+                    g.problem != null -> "GPS: ${g.problem}"
+                    !g.active -> "GPS: starts with OBD Start"
+                    g.last == null -> "GPS: waiting for a fix (${g.satsUsed}/${g.satsSeen} satellites)"
+                    now - g.last!!.timeMs > gps.maxAge() -> "GPS: fix lost (${g.satsUsed}/${g.satsSeen} satellites)"
+                    else -> "GPS: %.5f, %.5f  ±%s  ·  %d/%d satellites".format(java.util.Locale.ROOT, g.last!!.lat, g.last!!.lon,
+                        g.last!!.accM?.let { "%.0f m".format(it) } ?: "?", g.satsUsed, g.satsSeen)
+                }, color = if (g.problem != null && g.enabled) C.Warn else C.Grey, fontSize = 14.sp)
             }
             Text(buildString {
                 if (st.parFile.isNotEmpty()) append("REC ${st.parFile}: ${st.parRows} rows   ")

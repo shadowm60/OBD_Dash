@@ -102,9 +102,11 @@ fun dialScale(pid: Pid): Pair<Float, Float> {
 
 /** Line graph of the last [windowMs] of one PID, y range from the data (at least 2 % of the PID's range). */
 @Composable
-fun Graph(pid: Pid, history: List<Sample>, now: Long, modifier: Modifier = Modifier, windowMs: Long = 60_000) {
-    val pts = history.filter { now - it.timeMs <= windowMs }
-    val last = pts.lastOrNull()?.takeIf { now - it.timeMs < 10_000 }
+fun Graph(pid: Pid, history: List<io.obddash.tablet.obd.Point>, now: Long, modifier: Modifier = Modifier,
+          windowMs: Long = 60_000, separators: List<Long> = emptyList()) {
+    // now = right edge on the running-time axis (stands still after Stop, so the last values stay)
+    val pts = history.filter { now - it.axisMs <= windowMs }
+    val last = pts.lastOrNull()?.takeIf { now - it.axisMs < 10_000 }
     Column(modifier.panel().padding(horizontal = 12.dp, vertical = 8.dp)) {
         androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.Bottom) {
             Text(pid.name, color = C.Grey, fontSize = 16.sp, modifier = Modifier.weight(1f))
@@ -133,12 +135,23 @@ fun Graph(pid: Pid, history: List<Sample>, now: Long, modifier: Modifier = Modif
                 drawLine(C.Border, Offset(x, 0f), Offset(x, h), strokeWidth = 1f)
                 drawContext.canvas.nativeCanvas.drawText("-${sec}s", x + 3, h - 3, paint)
             }
+            // separator: dashed amber line where OBD was started again (the stopped time is cut out)
+            val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(8.dp.toPx(), 6.dp.toPx()))
+            for (sep in separators) {
+                if (now - sep > windowMs || sep > now) continue
+                val x = left + w * (1 - (now - sep).toFloat() / windowMs)
+                drawLine(C.Warn, Offset(x, 0f), Offset(x, h), strokeWidth = 2.dp.toPx(), pathEffect = dash)
+                drawContext.canvas.nativeCanvas.drawText("Start", x + 4, paint.textSize + 2, paint)
+            }
             if (pts.size >= 2) {
                 val path = androidx.compose.ui.graphics.Path()
+                var prev = Long.MIN_VALUE
                 pts.forEachIndexed { i, s ->
-                    val x = left + w * (1 - (now - s.timeMs).toFloat() / windowMs)
+                    val x = left + w * (1 - (now - s.axisMs).toFloat() / windowMs)
                     val y = h * (1 - (s.value - lo) / (hi - lo))
-                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    val gap = separators.any { it > prev && it <= s.axisMs }       // no line across a separator
+                    if (i == 0 || gap) path.moveTo(x, y) else path.lineTo(x, y)
+                    prev = s.axisMs
                 }
                 drawPath(path, C.Accent, style = Stroke(2.dp.toPx()))
             }

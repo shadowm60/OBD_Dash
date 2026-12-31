@@ -1,7 +1,8 @@
 package io.obddash.tablet.obd
 
 /**
- * Every value read since the last OBD Start, kept after Stop so it can be exported.
+ * Every value read since the app started or the last Clear, over several Start / Stop sessions
+ * (each Start adds a session start time), kept after Stop so it can be exported.
  * Primitive ring buffer: 16 bytes per value, at most MAX values (~8 h at 50 values/s),
  * the oldest are dropped when it is full.
  */
@@ -16,7 +17,13 @@ class Recording {
     var dropped = 0L
         private set
 
-    @Synchronized fun clear() { start = 0; size = 0; dropped = 0 }
+    private val sessions = ArrayList<Long>()
+    val sessionCount: Int @Synchronized get() = sessions.size
+
+    @Synchronized fun clear() { start = 0; size = 0; dropped = 0; sessions.clear() }
+
+    /** A new OBD session (Start) begins at [timeMs]. */
+    @Synchronized fun newSession(timeMs: Long) { sessions.add(timeMs) }
 
     @Synchronized fun add(pid: Int, timeMs: Long, value: Float) {
         if (size == t.size && t.size < MAX) grow()
@@ -37,11 +44,14 @@ class Recording {
     @Synchronized fun snapshot(): Snapshot {
         val st = LongArray(size); val sv = FloatArray(size); val sp = ShortArray(size)
         for (k in 0 until size) { val i = (start + k) % t.size; st[k] = t[i]; sv[k] = v[i]; sp[k] = p[i] }
-        return Snapshot(st, sv, sp, dropped)
+        return Snapshot(st, sv, sp, dropped, sessions.toLongArray())
     }
 
-    class Snapshot(val time: LongArray, val value: FloatArray, val pid: ShortArray, val dropped: Long) {
+    class Snapshot(val time: LongArray, val value: FloatArray, val pid: ShortArray, val dropped: Long,
+                   val sessionStarts: LongArray = LongArray(0)) {
         val size get() = time.size
+        /** Session number (1 = first Start) of a value read at [t]. */
+        fun session(t: Long): Int { var n = 0; for (s in sessionStarts) if (s <= t) n++; return maxOf(n, 1) }
         val pids: List<Int> get() = pid.map { it.toInt() }.distinct()
     }
 

@@ -22,4 +22,14 @@ class RecordingTest {
         assertEquals(Recording.MAX, s.size)
         assertEquals(5L, s.dropped); assertEquals(5L, s.time.first()); assertEquals((n - 1).toLong(), s.time.last())
     }
+
+    @Test fun sessionsNumbered() {
+        val r = Recording()
+        r.newSession(100); r.add(0x0C, 150, 1f)
+        r.newSession(500); r.add(0x0C, 600, 2f)
+        val s = r.snapshot()
+        assertEquals(2, r.sessionCount)
+        assertEquals(1, s.session(150)); assertEquals(2, s.session(600))
+        r.clear(); assertEquals(0, r.sessionCount)
+    }
 }

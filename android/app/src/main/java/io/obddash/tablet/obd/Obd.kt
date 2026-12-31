@@ -20,6 +20,9 @@ import java.io.IOException
 enum class PidView(val title: String) { TILE("Tile"), DIAL("Dial"), GRAPH("Graph") }
 
 /** One decoded value: when it came and how long since the one before (for the needle animation). */
+/** A graph point on the running-time axis (see Obd.history). */
+data class Point(val axisMs: Long, val value: Float)
+
 data class Sample(val value: Float, val timeMs: Long, val intervalMs: Long)
 
 data class ObdStatus(
@@ -62,23 +65,51 @@ class Obd(context: Context, private val link: Link) {
         _views.update { it + (pid to v) }
     }
 
-    /** Everything read since the last Start, kept after Stop for "Export". */
+    /** Everything read since the app started or the last Clear (all sessions), for "Export". */
     val recording = Recording()
     private val _recorded = MutableStateFlow(0)
     /** Number of values in [recording] (updated at most every second). */
     val recorded: StateFlow<Int> = _recorded.asStateFlow()
     private var recordedAt = 0L
 
-    /** Last 2 minutes of every PID, for the graphs. */
-    private val history = HashMap<Int, ArrayDeque<Sample>>()
-    fun history(pid: Int): List<Sample> = synchronized(history) { history[pid]?.toList() ?: emptyList() }
+    /**
+     * Graph history: the last 2 minutes of every PID on a "running time" axis: the time OBD was
+     * stopped is cut out, so the previous session stays next to the new one, with a separator
+     * (axis time of each Start) between them. Kept after Stop; the axis then stands still.
+     */
+    private val history = HashMap<Int, ArrayDeque<Point>>()
+    private val separators = ArrayList<Long>()
+    private var paused = 0L                 // stopped time cut out of the axis so far
+    private var stoppedAt = 0L              // wall time of the last Stop (0 = running / never ran)
+    fun history(pid: Int): List<Point> = synchronized(history) { history[pid]?.toList() ?: emptyList() }
+    fun separators(): List<Long> = synchronized(history) { separators.toList() }
+    /** Right edge of the graphs: now while running, the moment of Stop after it. */
+    fun axisNow(now: Long): Long = synchronized(history) { (if (stoppedAt != 0L) stoppedAt else now) - paused }
 
     private fun keep(pid: Int, s: Sample) = synchronized(history) {
         val q = history.getOrPut(pid) { ArrayDeque() }
-        q.addLast(s)
+        val ax = s.timeMs - paused
+        q.addLast(Point(ax, s.value))
         recording.add(pid, s.timeMs, s.value)
         if (s.timeMs - recordedAt >= 1000) { recordedAt = s.timeMs; _recorded.value = recording.size }
-        while (q.isNotEmpty() && (s.timeMs - q.first().timeMs > HISTORY_MS || q.size > 3000)) q.removeFirst()
+        while (q.isNotEmpty() && (ax - q.first().axisMs > HISTORY_MS || q.size > 3000)) q.removeFirst()
+        while (separators.isNotEmpty() && ax - separators.first() > HISTORY_MS) separators.removeAt(0)
+    }
+
+    private fun sessionStart(now: Long) = synchronized(history) {
+        if (stoppedAt != 0L && history.values.any { it.isNotEmpty() }) {
+            paused += now - stoppedAt
+            separators.add(now - paused)
+        }
+        stoppedAt = 0L
+        recording.newSession(now)
+    }
+
+    /** Forget the graphs and the recording (Clear button, only while stopped). */
+    fun clearRecording() {
+        if (_running.value) return
+        synchronized(history) { history.clear(); separators.clear(); paused = 0; stoppedAt = 0 }
+        recording.clear(); _recorded.value = 0
     }
 
     fun toggle(pid: Int) {
@@ -91,7 +122,7 @@ class Obd(context: Context, private val link: Link) {
         if (job?.isActive == true) return
         val e = link.elm ?: return link.say("OBD: adapter not connected")
         _running.value = true
-        recording.clear(); _recorded.value = 0
+        sessionStart(System.currentTimeMillis())
         job = scope.launch {
             try {
                 run(e)
@@ -101,7 +132,7 @@ class Obd(context: Context, private val link: Link) {
                 _running.value = false
                 _recorded.value = recording.size
                 _values.value = emptyMap()
-                synchronized(history) { history.clear() }
+                synchronized(history) { stoppedAt = System.currentTimeMillis() }
                 _status.update { it.copy(phase = if (e.closed) "adapter lost" else "stopped", valuesPerSec = 0) }
             }
         }

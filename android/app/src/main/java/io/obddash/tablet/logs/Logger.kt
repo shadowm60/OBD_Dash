@@ -212,8 +212,9 @@ class Logger(context: Context, private val link: Link, private val obd: Obd) {
     }
 
     /**
-     * Writes everything OBD read since the last Start (obd.recording) as obd_<date>.csv:
-     * one row per answer time, a column per PID, empty where that answer had no value for it
+     * Writes everything OBD recorded (obd.recording: all sessions since the last Clear) as obd_<date>.csv:
+     * one row per answer time, column "session" = which Start it belongs to (1, 2, ...),
+     * a column per PID, empty where that answer had no value for it
      * (the values exactly as read, no 200 ms grid as in par_). Returns the file name.
      */
     suspend fun exportObd(): String? {
@@ -225,7 +226,7 @@ class Logger(context: Context, private val link: Link, private val obd: Obd) {
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             val clock = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT)
             File(dir, name).bufferedWriter().use { w ->
-                w.write("time_s,local_time" + cols.joinToString("") { p -> if (p.unit.isNotEmpty()) ",${p.name} [${p.unit}]" else ",${p.name}" } + "\n")
+                w.write("time_s,local_time,session" + cols.joinToString("") { p -> if (p.unit.isNotEmpty()) ",${p.name} [${p.unit}]" else ",${p.name}" } + "\n")
                 val row = arrayOfNulls<String>(cols.size)
                 var i = 0
                 while (i < snap.size) {
@@ -235,14 +236,14 @@ class Logger(context: Context, private val link: Link, private val obd: Obd) {
                         val c = col[snap.pid[i].toInt()]!!
                         row[c] = cols[c].format(snap.value[i]); i++
                     }
-                    w.write(unix(t).dropLast(3)); w.write(","); w.write(clock.format(Date(t)))
+                    w.write(unix(t).dropLast(3)); w.write(","); w.write(clock.format(Date(t))); w.write(","); w.write(snap.session(t).toString())
                     for (x in row) { w.write(","); if (x != null) w.write(x) }
                     w.write("\n")
                 }
             }
         }
         val from = snap.time.first(); val to = snap.time.last()
-        link.say("Exported $name: ${snap.size} values of ${cols.size} PIDs, ${(to - from) / 1000} s" +
+        link.say("Exported $name: ${snap.size} values of ${cols.size} PIDs, ${snap.sessionStarts.size} session(s), ${(to - from) / 1000} s" +
             if (snap.dropped > 0) ", oldest ${snap.dropped} values dropped (buffer full)" else "")
         refresh()
         _st.update { it.copy(message = "exported $name") }

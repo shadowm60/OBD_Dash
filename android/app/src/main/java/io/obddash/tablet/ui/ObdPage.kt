@@ -74,20 +74,22 @@ fun ObdPage(link: Link, obd: Obd, logger: Logger) {
             if (running) DashButton("Stop", C.Danger) { obd.stop() }
             else DashButton("Start", C.Ok, enabled = linkState is LinkState.Ready) { obd.start() }
             DashButton(if (choosing) "Live view" else "Select parameters", C.Accent) { choosing = !choosing }
-            // everything read since the last Start (also after Stop) -> obd_<date>.csv, then the share sheet
+            // everything recorded (all sessions since the last Clear) -> obd_<date>.csv, then the share sheet
             DashButton("Export", C.Accent, enabled = recorded > 0) {
                 uiScope.launch {
                     val name = try { logger.exportObd() } catch (e: Exception) { exported = "export failed: ${e.message}"; null }
                     if (name != null) { exported = "$name (Logs page)"; shareLogs(ctx, logger, listOf(name)) }
                 }
             }
+            DashButton("Clear", C.Danger, enabled = !running && recorded > 0) { obd.clearRecording(); exported = "" }
             val info = buildString {
                 append(st.phase)
                 if (st.supported.isNotEmpty()) append("  ·  ${st.supported.size} PIDs supported")
                 if (running && st.msPerRequest > 0)
                     append("  ·  ${st.valuesPerSec} values/s  ·  ${st.msPerRequest} ms/request  ·  ${st.pidsPerRequest} PIDs/request")
                 if (st.note.isNotEmpty()) append("  ·  ${st.note}")
-                if (recorded > 0) append("  ·  $recorded values recorded")
+                if (recorded > 0) append("  ·  $recorded values recorded" +
+                    obd.recording.sessionCount.let { n -> if (n > 1) " ($n sessions)" else "" })
                 if (exported.isNotEmpty()) append("  ·  exported $exported")
                 if (linkState !is LinkState.Ready && !running) append("  ·  connect the adapter first (Adapter page)")
             }
@@ -126,7 +128,7 @@ private fun Live(selected: Set<Int>, views: Map<Int, PidView>, fresh: (Int) -> S
             if (rows.size <= 1 && graphs.size <= 2) {                  // fits: share the height, no scrolling
                 Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (r in rows) DialRow(r, Modifier.weight(if (graphs.isEmpty()) 1f else 1.4f))
-                    for (g in graphs) Graph(g, obd.history(g.pid), now, Modifier.fillMaxWidth().weight(1f))
+                    for (g in graphs) Graph(g, obd.history(g.pid), obd.axisNow(now), Modifier.fillMaxWidth().weight(1f), separators = obd.separators())
                 }
             } else if (graphs.isEmpty()) {
                 Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -136,7 +138,7 @@ private fun Live(selected: Set<Int>, views: Map<Int, PidView>, fresh: (Int) -> S
                 Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (r in rows) DialRow(r, Modifier.height(if (rows.size == 1 && graphs.size <= 2) 330.dp else 260.dp))
-                    for (g in graphs) Graph(g, obd.history(g.pid), now, Modifier.fillMaxWidth()
+                    for (g in graphs) Graph(g, obd.history(g.pid), obd.axisNow(now), separators = obd.separators(), modifier = Modifier.fillMaxWidth()
                         .height(if (dials.isEmpty() && graphs.size <= 3) (600 / graphs.size).dp else 190.dp))
                 }
             }

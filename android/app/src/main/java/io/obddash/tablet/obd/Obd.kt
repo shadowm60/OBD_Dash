@@ -62,6 +62,13 @@ class Obd(context: Context, private val link: Link) {
         _views.update { it + (pid to v) }
     }
 
+    /** Everything read since the last Start, kept after Stop for "Export". */
+    val recording = Recording()
+    private val _recorded = MutableStateFlow(0)
+    /** Number of values in [recording] (updated at most every second). */
+    val recorded: StateFlow<Int> = _recorded.asStateFlow()
+    private var recordedAt = 0L
+
     /** Last 2 minutes of every PID, for the graphs. */
     private val history = HashMap<Int, ArrayDeque<Sample>>()
     fun history(pid: Int): List<Sample> = synchronized(history) { history[pid]?.toList() ?: emptyList() }
@@ -69,6 +76,8 @@ class Obd(context: Context, private val link: Link) {
     private fun keep(pid: Int, s: Sample) = synchronized(history) {
         val q = history.getOrPut(pid) { ArrayDeque() }
         q.addLast(s)
+        recording.add(pid, s.timeMs, s.value)
+        if (s.timeMs - recordedAt >= 1000) { recordedAt = s.timeMs; _recorded.value = recording.size }
         while (q.isNotEmpty() && (s.timeMs - q.first().timeMs > HISTORY_MS || q.size > 3000)) q.removeFirst()
     }
 
@@ -82,6 +91,7 @@ class Obd(context: Context, private val link: Link) {
         if (job?.isActive == true) return
         val e = link.elm ?: return link.say("OBD: adapter not connected")
         _running.value = true
+        recording.clear(); _recorded.value = 0
         job = scope.launch {
             try {
                 run(e)
@@ -89,6 +99,7 @@ class Obd(context: Context, private val link: Link) {
                 link.say(if (e.closed) "OBD: stopped, adapter connection lost" else "OBD: stopped")
                 saidPhase = ""
                 _running.value = false
+                _recorded.value = recording.size
                 _values.value = emptyMap()
                 synchronized(history) { history.clear() }
                 _status.update { it.copy(phase = if (e.closed) "adapter lost" else "stopped", valuesPerSec = 0) }

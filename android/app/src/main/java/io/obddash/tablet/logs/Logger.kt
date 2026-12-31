@@ -211,6 +211,44 @@ class Logger(context: Context, private val link: Link, private val obd: Obd) {
         return name
     }
 
+    /**
+     * Writes everything OBD read since the last Start (obd.recording) as obd_<date>.csv:
+     * one row per answer time, a column per PID, empty where that answer had no value for it
+     * (the values exactly as read, no 200 ms grid as in par_). Returns the file name.
+     */
+    suspend fun exportObd(): String? {
+        val snap = obd.recording.snapshot()
+        if (snap.size == 0) return null
+        val cols = Pids.all.filter { it.pid in snap.pids }
+        val col = HashMap<Int, Int>().apply { cols.forEachIndexed { i, p -> put(p.pid, i) } }
+        val name = "obd_${stamp()}.csv"
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val clock = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT)
+            File(dir, name).bufferedWriter().use { w ->
+                w.write("time_s,local_time" + cols.joinToString("") { p -> if (p.unit.isNotEmpty()) ",${p.name} [${p.unit}]" else ",${p.name}" } + "\n")
+                val row = arrayOfNulls<String>(cols.size)
+                var i = 0
+                while (i < snap.size) {
+                    val t = snap.time[i]
+                    java.util.Arrays.fill(row, null)
+                    while (i < snap.size && snap.time[i] == t) {          // one answer = one row
+                        val c = col[snap.pid[i].toInt()]!!
+                        row[c] = cols[c].format(snap.value[i]); i++
+                    }
+                    w.write(unix(t).dropLast(3)); w.write(","); w.write(clock.format(Date(t)))
+                    for (x in row) { w.write(","); if (x != null) w.write(x) }
+                    w.write("\n")
+                }
+            }
+        }
+        val from = snap.time.first(); val to = snap.time.last()
+        link.say("Exported $name: ${snap.size} values of ${cols.size} PIDs, ${(to - from) / 1000} s" +
+            if (snap.dropped > 0) ", oldest ${snap.dropped} values dropped (buffer full)" else "")
+        refresh()
+        _st.update { it.copy(message = "exported $name") }
+        return name
+    }
+
     fun refresh() {
         val open = setOf(_st.value.parFile, _st.value.canFile, _st.value.evtFile)
         val l = dir.listFiles()?.filter { it.isFile }?.map { LogFile(it.name, it.length(), it.lastModified(), it.name in open) }

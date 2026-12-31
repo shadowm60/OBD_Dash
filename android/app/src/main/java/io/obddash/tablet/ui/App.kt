@@ -56,7 +56,7 @@ fun App(link: Link, obd: io.obddash.tablet.obd.Obd, dtcs: io.obddash.tablet.obd.
                 Box(Modifier.fillMaxSize()) {
                     when (page) {
                         Page.ADAPTER -> AdapterPage(link, problem, fixProblem)
-                        Page.OBD -> ObdPage(link, obd)
+                        Page.OBD -> ObdPage(link, obd, logger)
                         Page.DTC -> DtcPage(link, dtcs, logger)
                         Page.DIAG -> DiagPage(link, diag, importDb, logger)
                         Page.DASH -> DashPage(link, dash, obd, importDbc)

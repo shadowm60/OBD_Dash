@@ -37,7 +37,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
 import io.obddash.tablet.Link
+import io.obddash.tablet.logs.Logger
+import kotlinx.coroutines.launch
 import io.obddash.tablet.LinkState
 import io.obddash.tablet.obd.Obd
 import io.obddash.tablet.obd.PidView
@@ -48,7 +52,11 @@ import kotlinx.coroutines.delay
 private const val STALE_MS = 10_000L      // as the dash: "--" when older than 10 s
 
 @Composable
-fun ObdPage(link: Link, obd: Obd) {
+fun ObdPage(link: Link, obd: Obd, logger: Logger) {
+    val ctx = LocalContext.current
+    val uiScope = rememberCoroutineScope()
+    val recorded by obd.recorded.collectAsState()
+    var exported by remember { mutableStateOf("") }
     val linkState by link.state.collectAsState()
     val running by obd.running.collectAsState()
     val st by obd.status.collectAsState()
@@ -66,12 +74,21 @@ fun ObdPage(link: Link, obd: Obd) {
             if (running) DashButton("Stop", C.Danger) { obd.stop() }
             else DashButton("Start", C.Ok, enabled = linkState is LinkState.Ready) { obd.start() }
             DashButton(if (choosing) "Live view" else "Select parameters", C.Accent) { choosing = !choosing }
+            // everything read since the last Start (also after Stop) -> obd_<date>.csv, then the share sheet
+            DashButton("Export", C.Accent, enabled = recorded > 0) {
+                uiScope.launch {
+                    val name = try { logger.exportObd() } catch (e: Exception) { exported = "export failed: ${e.message}"; null }
+                    if (name != null) { exported = "$name (Logs page)"; shareLogs(ctx, logger, listOf(name)) }
+                }
+            }
             val info = buildString {
                 append(st.phase)
                 if (st.supported.isNotEmpty()) append("  ·  ${st.supported.size} PIDs supported")
                 if (running && st.msPerRequest > 0)
                     append("  ·  ${st.valuesPerSec} values/s  ·  ${st.msPerRequest} ms/request  ·  ${st.pidsPerRequest} PIDs/request")
                 if (st.note.isNotEmpty()) append("  ·  ${st.note}")
+                if (recorded > 0) append("  ·  $recorded values recorded")
+                if (exported.isNotEmpty()) append("  ·  exported $exported")
                 if (linkState !is LinkState.Ready && !running) append("  ·  connect the adapter first (Adapter page)")
             }
             Text(info, color = C.Grey, fontSize = 15.sp, maxLines = 2)

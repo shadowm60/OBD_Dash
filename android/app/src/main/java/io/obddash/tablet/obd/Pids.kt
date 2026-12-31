@@ -12,7 +12,7 @@ class Pid(
     val name: String, val unit: String, val min: Float, val max: Float, val decimals: Int,
     val decode: (IntArray) -> Float,
 ) {
-    fun format(v: Float): String = "%.${decimals}f".format(v)
+    fun format(v: Float): String = "%.${decimals}f".format(java.util.Locale.ROOT, v)   // '.' always (CSV)
     val hex get() = "%02X".format(pid)
 }
 

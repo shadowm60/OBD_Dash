@@ -56,14 +56,7 @@ fun LogsPage(logger: Logger) {
     var confirm by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { while (true) { logger.refresh(); delay(2000) } }      // sizes grow while logging
 
-    fun share(names: List<String>) {
-        val uris = ArrayList(names.map { FileProvider.getUriForFile(ctx, "io.obddash.tablet.files", logger.file(it)) })
-        val i = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
-                else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-        i.type = "text/plain"
-        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        ctx.startActivity(Intent.createChooser(i, "Share logs"))
-    }
+    fun share(names: List<String>) = shareLogs(ctx, logger, names)
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().panel().padding(horizontal = 10.dp, vertical = 4.dp)) {
@@ -136,6 +129,16 @@ fun LogsPage(logger: Logger) {
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } },
         containerColor = C.Panel, titleContentColor = C.Text, textContentColor = C.Text,
     )
+}
+
+/** Android share sheet for log files (mail, Drive, Bluetooth, ...). */
+fun shareLogs(ctx: android.content.Context, logger: Logger, names: List<String>) {
+    val uris = ArrayList(names.map { FileProvider.getUriForFile(ctx, "io.obddash.tablet.files", logger.file(it)) })
+    val i = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+            else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+    i.type = "text/plain"
+    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    ctx.startActivity(Intent.createChooser(i, "Share logs"))
 }
 
 private fun size(n: Long) = when {

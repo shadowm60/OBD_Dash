@@ -137,7 +137,9 @@ class BleTransport(
             writeDone = d
             c.value = part
             if (!g.writeCharacteristic(c)) throw IOException("BLE write refused")
-            val ok = try { withTimeout(2000) { d.await() } } catch (e: Exception) { false }
+            // only a timeout is a failed write: a cancellation (OBD Stop) must go through, or the
+            // caller's loop sees "write failed", retries at once and spins on the main thread
+            val ok = try { withTimeout(2000) { d.await() } } catch (e: kotlinx.coroutines.TimeoutCancellationException) { false }
             if (!ok) throw IOException("BLE write failed")
             i += part.size
         }

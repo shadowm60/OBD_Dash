@@ -200,6 +200,8 @@ class Elm327(private val transport: Transport, scope: CoroutineScope) {
         } catch (e: TimeoutCancellationException) {
             transport.write("\r".toByteArray())      // abort a running search, like obd_elm.c
             throw IOException("$cmd: no prompt within $timeoutMs ms")
+        } catch (e: kotlinx.coroutines.channels.ClosedReceiveChannelException) {
+            throw IOException("adapter not connected")      // link dropped while waiting (crashed the app before)
         }
         return ElmReply(cmd.trim(), parseLines(raw, cmd), System.currentTimeMillis() - t0)
     }

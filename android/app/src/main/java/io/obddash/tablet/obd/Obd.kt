@@ -7,7 +7,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -194,7 +196,7 @@ class Obd(context: Context, private val link: Link) {
         var sTick = tick
         saidCount.clear()
         phase("running")
-        while (scope.isActive && !e.closed) {
+        while (currentCoroutineContext().isActive && !e.closed) {      // this job (Stop), not the scope
             val pids = Pids.all.filter { it.pid in _selected.value && it.pid in supported }
             val now = System.currentTimeMillis()
             if (now - tick >= 1000) {
@@ -220,8 +222,11 @@ class Obd(context: Context, private val link: Link) {
                 e.request(0x7DF, 0, cmd, 2000)
             } catch (ex: IOException) {
                 if (e.closed) { link.say("OBD: adapter connection lost during $cmd"); return }
+                currentCoroutineContext().ensureActive()                   // Stop pressed meanwhile
                 sTimeouts++; event("timeout", "$cmd: ${ex.message}")
-                quiet++; phase("no answer ($quiet)"); continue
+                quiet++; phase("no answer ($quiet)")
+                delay(20)               // never retry without suspending (keeps the UI alive, Stop works)
+                continue
             }
             sReq++; sMs += r.ms; if (r.ms > sMax) sMax = r.ms
             adapterErrors(r.lines).takeIf { it.isNotEmpty() }?.let { errs ->

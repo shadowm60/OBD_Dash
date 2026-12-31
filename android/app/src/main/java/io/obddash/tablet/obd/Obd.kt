@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -114,6 +115,15 @@ class Obd(context: Context, private val link: Link) {
         recording.clear(); _recorded.value = 0
     }
 
+    init {
+        scope.launch {
+            link.state.collect { st ->
+                if (st !is io.obddash.tablet.LinkState.Ready && !_running.value && _status.value.supported.isNotEmpty())
+                    _status.update { it.copy(supported = emptySet()) }
+            }
+        }
+    }
+
     fun toggle(pid: Int) {
         _selected.update { if (pid in it) it - pid else it + pid }
         prefs.edit().putStringSet("sel", _selected.value.map { "%02X".format(it) }.toSet()).apply()
@@ -166,23 +176,17 @@ class Obd(context: Context, private val link: Link) {
         !(h.length >= 5 && h.all { it.uppercaseChar() in "0123456789ABCDEF" }) && l != "NO DATA" && l != "OK" }
 
     private suspend fun run(e: Elm327) {
-        _status.value = ObdStatus(phase = "reading supported PIDs")
+        _status.update { ObdStatus(phase = "reading supported PIDs", supported = it.supported) }   // keep a known list
         var supported = emptySet<Int>()
         while (supported.isEmpty()) {
-            supported = discover(e)
-            if (supported.isEmpty() && link.autoProtocol && !e.protocolFound) {
-                phase("searching the protocol")
-                if (link.search(e)) { supported = discover(e) }
-            }
+            supported = supportedPids(e)                // read once per adapter connection, then kept
             if (supported.isEmpty()) {
                 phase("no answer to 01 00 (ignition on?), retrying")
                 delay(2000)
             }
             if (e.closed) return
         }
-        _status.update { it.copy(supported = supported) }
         val proto = e.protocol
-        link.say("OBD: ${supported.size} PIDs supported${proto?.let { " on ${it.name}" } ?: ""}")
 
         val sched = Scheduler()
         // several PIDs per request only over CAN (ISO 15765-4); K-line / J1850: one at a time
@@ -268,8 +272,42 @@ class Obd(context: Context, private val link: Link) {
         }
     }
 
-    /** Supported PIDs of all ECUs (for the DPF page). */
-    suspend fun discoverPids(e: Elm327): Set<Int> = discover(e)
+    // supported PIDs: read once per adapter connection (a car does not learn new PIDs), kept until it closes
+    private var supFor: Elm327? = null
+    private var supJob: kotlinx.coroutines.Deferred<Set<Int>>? = null
+
+    /**
+     * Supported PIDs of all ECUs (01 00, 01 20, ..; protocol search first if needed). The first
+     * caller of a connection reads them, later ones (Start, Select parameters, DPF) get the same
+     * set. An empty answer (ignition off) is not kept, so the next call asks again.
+     */
+    suspend fun supportedPids(e: Elm327): Set<Int> {
+        if (supFor !== e) { supFor = e; supJob = null }
+        supJob?.let { j -> val v = try { j.await() } catch (_: IOException) { emptySet() }; if (v.isNotEmpty()) return v }
+        val j = scope.async {
+            if (!_running.value) _status.update { it.copy(phase = "reading supported PIDs") }
+            var sup = discover(e)
+            if (sup.isEmpty() && link.autoProtocol && !e.protocolFound) {
+                phase("searching the protocol")
+                if (link.search(e)) sup = discover(e)
+            }
+            if (sup.isNotEmpty()) {
+                _status.update { it.copy(supported = sup, phase = if (_running.value) it.phase else "stopped") }
+                link.say("OBD: ${sup.size} PIDs supported${e.protocol?.let { " on ${it.name}" } ?: ""} (kept until the adapter disconnects)")
+            } else if (!_running.value) _status.update { it.copy(phase = "no answer to 01 00 (ignition on?)") }
+            sup
+        }
+        supJob = j
+        return try { j.await() } catch (ex: IOException) { emptySet() }
+    }
+
+    /** OBD page opened / Select parameters: read the supported PIDs now, unless known or the adapter is busy monitoring. */
+    fun prefetch() {
+        val e = link.elm ?: return
+        if (e.monitoring || _running.value) return
+        if (supFor === e && supJob?.let { j -> !j.isCompleted || (j.getCompletionExceptionOrNull() == null && j.getCompleted().isNotEmpty()) } == true) return
+        scope.launch { supportedPids(e) }
+    }
 
     /** 01 00, 01 20, .. as long as the bitmap says the next range exists; all ECUs together. */
     private suspend fun discover(e: Elm327): Set<Int> {

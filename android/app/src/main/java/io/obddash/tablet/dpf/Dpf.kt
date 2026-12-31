@@ -117,8 +117,7 @@ class Dpf(context: Context, private val link: Link, private val obd: Obd, privat
         link.say("DPF: started")
         job = scope.launch {
             try {
-                var sup = obd.discoverPids(e)
-                if (sup.isEmpty() && link.autoProtocol && !e.protocolFound && link.search(e)) sup = obd.discoverPids(e)
+                val sup = obd.supportedPids(e)              // same list as the OBD page (read once per connection)
                 val ask = DpfPids.PIDS.filter { it in sup }
                 val diesel = ask.filter { it in DpfPids.DIESEL }
                 link.say("DPF: car supports ${if (diesel.isEmpty()) "none" else diesel.joinToString(" ") { "%02X".format(it) }} of the standard DPF / exhaust PIDs")

@@ -67,6 +67,7 @@ fun ObdPage(link: Link, obd: Obd, logger: Logger) {
     var choosing by rememberSaveable { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(500); now = System.currentTimeMillis() } }
+    LaunchedEffect(linkState is LinkState.Ready) { if (linkState is LinkState.Ready) obd.prefetch() }   // supported PIDs before Start
     fun fresh(pid: Int): Sample? = values[pid]?.takeIf { now - it.timeMs < STALE_MS }
 
     Column(Modifier.fillMaxSize()) {
@@ -74,7 +75,7 @@ fun ObdPage(link: Link, obd: Obd, logger: Logger) {
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (running) DashButton("Stop", C.Danger) { obd.stop() }
             else DashButton("Start", C.Ok, enabled = linkState is LinkState.Ready) { obd.start() }
-            DashButton(if (choosing) "Live view" else "Select parameters", C.Accent) { choosing = !choosing }
+            DashButton(if (choosing) "Live view" else "Select parameters", C.Accent) { choosing = !choosing; if (choosing) obd.prefetch() }
             // everything recorded (all sessions since the last Clear) -> obd_<date>.csv, then the share sheet
             DashButton("Export", C.Accent, enabled = recorded > 0) {
                 uiScope.launch {

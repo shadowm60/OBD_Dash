@@ -219,8 +219,10 @@ class Logger(context: Context, private val link: Link, private val obd: Obd, pri
     /**
      * Writes everything OBD recorded (obd.recording: all sessions since the last Clear) as obd_<date>.csv:
      * one row per answer time, column "session" = which Start it belongs to (1, 2, ...),
-     * a column per PID, empty where that answer had no value for it
-     * (the values exactly as read, no 200 ms grid as in par_). Returns the file name.
+     * a column per PID. Each PID keeps its last value until a new one is read (as log viewers like
+     * MegaLogViewer expect), empty only before its first value in a session; a new session starts
+     * empty again (no values carried over a Stop). GPS columns likewise hold the last position of
+     * the session. Returns the file name.
      */
     suspend fun exportObd(): String? {
         val snap = obd.recording.snapshot()
@@ -230,7 +232,6 @@ class Logger(context: Context, private val link: Link, private val obd: Obd, pri
         val name = "obd_${stamp()}.csv"
         val fixes = gps.snapshot()
         val withGps = fixes.isNotEmpty()
-        val maxAge = gps.maxAge()
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             val clock = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT)
             File(dir, name).bufferedWriter().use { w ->
@@ -238,17 +239,23 @@ class Logger(context: Context, private val link: Link, private val obd: Obd, pri
                 val row = arrayOfNulls<String>(cols.size)
                 var i = 0
                 var j = -1                                             // latest fix at or before the row
+                var session = 0
+                var sessStart = 0L
                 while (i < snap.size) {
                     val t = snap.time[i]
-                    java.util.Arrays.fill(row, null)
+                    val s = snap.session(t)
+                    if (s != session) {                                // new Start: nothing carried over
+                        session = s; java.util.Arrays.fill(row, null)
+                        sessStart = snap.sessionStarts.getOrNull(s - 1) ?: Long.MIN_VALUE
+                    }
                     while (i < snap.size && snap.time[i] == t) {          // one answer = one row
                         val c = col[snap.pid[i].toInt()]!!
                         row[c] = cols[c].format(snap.value[i]); i++
                     }
-                    w.write(unix(t).dropLast(3)); w.write(","); w.write(clock.format(Date(t))); w.write(","); w.write(snap.session(t).toString())
-                    if (withGps) {
+                    w.write(unix(t).dropLast(3)); w.write(","); w.write(clock.format(Date(t))); w.write(","); w.write(s.toString())
+                    if (withGps) {                                     // last position of this session
                         while (j + 1 < fixes.size && fixes[j + 1].timeMs <= t) j++
-                        w.write(Gps.cells(if (j >= 0 && t - fixes[j].timeMs <= maxAge) fixes[j] else null))
+                        w.write(Gps.cells(if (j >= 0 && fixes[j].timeMs >= sessStart) fixes[j] else null))
                     }
                     for (x in row) { w.write(","); if (x != null) w.write(x) }
                     w.write("\n")

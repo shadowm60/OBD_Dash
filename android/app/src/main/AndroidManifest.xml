@@ -23,6 +23,8 @@
 
     <application
         android:name=".ObdDashApp"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="OBD Dash"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:supportsRtl="true">

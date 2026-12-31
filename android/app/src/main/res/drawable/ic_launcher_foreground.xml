@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- App icon foreground: round gauge with red zone and needle (inside the 66 dp safe zone) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- dial face, so the graph stays behind -->
+    <path android:fillColor="#0E1116" android:fillAlpha="0.82"
+        android:pathData="M54,30a28,28 0,1 1,0 56a28,28 0,1 1,0 -56z" />
+    <!-- scale arc 135..360 deg, red zone 0..45 deg -->
+    <path android:strokeColor="#E6EDF3" android:strokeWidth="4" android:strokeLineCap="round"
+        android:pathData="M37.03,74.97A24,24 0,1 1,78,58" />
+    <path android:strokeColor="#D9534F" android:strokeWidth="4" android:strokeLineCap="round"
+        android:pathData="M78,58A24,24 0,0 1,70.97,74.97" />
+    <!-- ticks -->
+    <path android:strokeColor="#8B949E" android:strokeWidth="2" android:strokeLineCap="round"
+        android:pathData="M38,58L34.5,58M42.69,46.69L40.2,44.2M54,42L54,38.5M65.31,46.69L67.8,44.2" />
+    <!-- needle towards high revs -->
+    <path android:fillColor="#FFB000" android:pathData="M52.1,56.9L65,39L55.9,59.1Z" />
+    <path android:fillColor="#E6EDF3" android:pathData="M54,54.5a3.5,3.5 0,1 1,0 7a3.5,3.5 0,1 1,0 -7z" />
+</vector>

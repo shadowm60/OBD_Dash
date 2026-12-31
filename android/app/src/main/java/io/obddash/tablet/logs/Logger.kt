@@ -60,6 +60,9 @@ class Logger(context: Context, private val link: Link, private val obd: Obd, pri
     private val appVersion = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName } catch (_: Exception) { "?" }
     val state: StateFlow<LogState> = _st.asStateFlow()
 
+    /** "_<car profile>" for the file names (set by the app). */
+    var tag: () -> String = { "" }
+
     private var par: BufferedWriter? = null
     private var parCols: List<Int> = emptyList()
     private var parGps = false
@@ -120,7 +123,7 @@ class Logger(context: Context, private val link: Link, private val obd: Obd, pri
     private fun openPar() {
         closePar()
         val cols = Pids.all.filter { it.pid in obd.selected.value && (obd.status.value.supported.isEmpty() || it.pid in obd.status.value.supported) }
-        val name = "par_${stamp()}.csv"
+        val name = "par_${stamp()}${tag()}.csv"
         val w = File(dir, name).bufferedWriter()
         par = w; parCols = cols.map { it.pid }; parGps = gps.state.value.enabled
         val head = "time_s,local_time" + (if (parGps) Gps.HEADER else "") + cols.joinToString("") { p -> if (p.unit.isNotEmpty()) ",${p.name} [${p.unit}]" else ",${p.name}" } + "\n"
@@ -168,7 +171,7 @@ class Logger(context: Context, private val link: Link, private val obd: Obd, pri
 
     private fun openCan() {
         closeCan()
-        val name = "can_${stamp()}.log"
+        val name = "can_${stamp()}${tag()}.log"
         can = File(dir, name).bufferedWriter()
         _st.update { it.copy(canFile = name, canFrames = 0) }
         link.say("Log: $name (adapter: ${(link.state.value as? LinkState.Ready)?.what ?: "not connected"})")
@@ -186,7 +189,7 @@ class Logger(context: Context, private val link: Link, private val obd: Obd, pri
     /** evt_: everything the app reports (status / console / OBD / Diag / Dash lines), from app start. */
     private fun openEvt() {
         closeEvt()
-        val name = "evt_${stamp()}.txt"
+        val name = "evt_${stamp()}${tag()}.txt"
         val e = File(dir, name).bufferedWriter()
         put(e, "# OBD Dash tablet $appVersion event log, time = Unix seconds (same base as can_ logs)\n" +
             "# device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}\n" +
@@ -208,7 +211,7 @@ class Logger(context: Context, private val link: Link, private val obd: Obd, pri
     /** dtc_<what>_<date>.txt; returns the file name. */
     fun saveReport(what: String, text: String): String {
         val safe = what.replace(Regex("[^A-Za-z0-9_-]"), "_")
-        val name = "dtc_${safe}_${stamp()}.txt"
+        val name = "dtc_${safe}_${stamp()}${tag()}.txt"
         File(dir, name).writeText(text)
         link.say("Saved $name")
         refresh()
@@ -229,7 +232,7 @@ class Logger(context: Context, private val link: Link, private val obd: Obd, pri
         if (snap.size == 0) return null
         val cols = Pids.all.filter { it.pid in snap.pids }
         val col = HashMap<Int, Int>().apply { cols.forEachIndexed { i, p -> put(p.pid, i) } }
-        val name = "obd_${stamp()}.csv"
+        val name = "obd_${stamp()}${tag()}.csv"
         val fixes = gps.snapshot()
         val withGps = fixes.isNotEmpty()
         kotlinx.coroutines.withContext(Dispatchers.IO) {

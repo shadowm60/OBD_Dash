@@ -96,6 +96,9 @@ class Diag(private val context: Context, private val link: Link) {
         return if (f.exists()) f.readText() else context.assets.open("db/diag/$name").bufferedReader().readText()
     }
 
+    /** Car profile switched: its database file. */
+    fun reloadProfile() { select(prefs.getString("file", null)?.takeIf { it in _st.value.files } ?: "generic.txt") }
+
     fun select(name: String) {
         stopLive()
         val (db, err) = try { DiagDb.parse(readFile(name)) to "" } catch (e: DbError) { null to (e.message ?: "error") }

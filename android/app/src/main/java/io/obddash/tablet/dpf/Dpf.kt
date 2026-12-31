@@ -147,6 +147,13 @@ class Dpf(context: Context, private val link: Link, private val obd: Obd, privat
 
     fun stop() { job?.cancel(); job = null }
 
+    /** Car profile switched: its last regen; the field choices are read from prefs when used. */
+    fun reloadProfile() {
+        stop()
+        _st.update { it.copy(lastRegenEnd = prefs.getLong("lastEnd", 0), lastRegenOdo = prefs.getFloat("lastOdo", -1f).toDouble(),
+            lastRegenMin = prefs.getInt("lastMin", 0)) }
+    }
+
     /** 01 pid -> its data bytes (after 41 pid), null = no / bad answer. */
     private suspend fun one(e: io.obddash.tablet.elm.Elm327, pid: Int): IntArray? {
         val r = try { e.request(0x7DF, 0, "01%02X".format(pid), 1500) } catch (ex: IOException) {

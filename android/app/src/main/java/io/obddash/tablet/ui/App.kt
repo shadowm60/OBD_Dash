@@ -36,6 +36,7 @@ import io.obddash.tablet.Link
 import io.obddash.tablet.LinkState
 
 enum class Page(val title: String, val step: String?) {
+    CAR("Car", null),
     ADAPTER("Adapter", null),
     OBD("OBD", null),
     DTC("DTCs", null),
@@ -46,13 +47,13 @@ enum class Page(val title: String, val step: String?) {
 }
 
 @Composable
-fun App(link: Link, obd: io.obddash.tablet.obd.Obd, dtcs: io.obddash.tablet.obd.Dtcs, diag: io.obddash.tablet.diag.Diag, importDb: () -> Unit, dash: io.obddash.tablet.dash.Dash, importDbc: () -> Unit, logger: io.obddash.tablet.logs.Logger, dpf: io.obddash.tablet.dpf.Dpf, gps: io.obddash.tablet.logs.Gps, askGps: () -> Unit, problem: String?, fixProblem: () -> Unit) {
+fun App(link: Link, obd: io.obddash.tablet.obd.Obd, dtcs: io.obddash.tablet.obd.Dtcs, diag: io.obddash.tablet.diag.Diag, importDb: () -> Unit, dash: io.obddash.tablet.dash.Dash, importDbc: () -> Unit, logger: io.obddash.tablet.logs.Logger, dpf: io.obddash.tablet.dpf.Dpf, gps: io.obddash.tablet.logs.Gps, askGps: () -> Unit, profiles: io.obddash.tablet.profile.Profiles, problem: String?, fixProblem: () -> Unit) {
     DashTheme {
         var page by rememberSaveable { mutableStateOf(Page.ADAPTER) }
         Row(Modifier.fillMaxSize().background(C.Bg).systemBarsPadding()) {
             Sidebar(page) { page = it }
             Column(Modifier.fillMaxSize().padding(10.dp)) {
-                StatusLine(link)
+                StatusLine(link, profiles)
                 Spacer(Modifier.height(8.dp))
                 Box(Modifier.fillMaxSize()) {
                     when (page) {
@@ -63,6 +64,7 @@ fun App(link: Link, obd: io.obddash.tablet.obd.Obd, dtcs: io.obddash.tablet.obd.
                         Page.DASH -> DashPage(link, dash, obd, importDbc)
                         Page.DPF -> DpfPage(link, dpf, diag)
                         Page.LOGS -> LogsPage(logger, gps, askGps)
+                        Page.CAR -> CarPage(profiles, obd, diag, dash, dpf)
                     }
                 }
             }
@@ -89,8 +91,9 @@ private fun Sidebar(current: Page, onSelect: (Page) -> Unit) {
 }
 
 @Composable
-private fun StatusLine(link: Link) {
+private fun StatusLine(link: Link, profiles: io.obddash.tablet.profile.Profiles) {
     val st by link.state.collectAsState()
+    val car by profiles.state.collectAsState()
     val proto by link.protocol.collectAsState()
     val (dot, text0) = when (val s = st) {
         LinkState.Idle -> C.Grey to "Adapter: not connected"
@@ -103,7 +106,8 @@ private fun StatusLine(link: Link) {
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(12.dp).height(12.dp).clip(RoundedCornerShape(6.dp)).background(dot))
         Spacer(Modifier.width(10.dp))
-        Text(text, color = C.Text, fontSize = 16.sp, maxLines = 1)
+        Text(text, color = C.Text, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
+        car.active?.let { Text("Car: ${it.name}", color = C.Accent, fontSize = 16.sp, maxLines = 1, modifier = Modifier.padding(start = 12.dp)) }
     }
 }
 

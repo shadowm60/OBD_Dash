@@ -1,0 +1,153 @@
+package io.obddash.tablet.profile
+
+import android.content.Context
+import android.content.SharedPreferences
+import io.obddash.tablet.Link
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class Profile(
+    val id: Int,
+    val name: String,
+    val make: String = "",
+    val model: String = "",
+    val year: String = "",
+    val engine: String = "",
+    val vin: String = "",
+    val notes: String = "",
+) {
+    /** For file names: letters, digits, '-' only. */
+    val slug get() = name.trim().replace(Regex("[^A-Za-z0-9-]+"), "-").trim('-').take(24).ifEmpty { "car$id" }
+}
+
+data class ProfilesState(val list: List<Profile> = emptyList(), val current: Int = 0, val message: String = "") {
+    val active get() = list.firstOrNull { it.id == current }
+}
+
+/**
+ * Car profiles: each car keeps its own settings, swapped in as a whole when the profile changes.
+ * The components keep reading their usual SharedPreferences files (the live settings = the
+ * current profile); a switch saves those files into the old profile's copy ("p<id>_<group>")
+ * and loads the new profile's copy into them, then the components re-read them ([reload]).
+ * Per car: link (protocol setting, last protocol found), obd (selected PIDs, Tile / Dial / Graph),
+ * diag (database file), dash (DBC, base IDs, tile layouts), dpf (field choices, last regen).
+ * Global: adapter, logging switches, GPS, imported files.
+ */
+class Profiles(private val context: Context, private val link: Link) {
+    private val prefs = context.getSharedPreferences("profiles", Context.MODE_PRIVATE)
+    private val _st = MutableStateFlow(ProfilesState())
+    val state: StateFlow<ProfilesState> = _st.asStateFlow()
+
+    /** Set by the app: re-read the live settings after a switch (stops running jobs first). */
+    var reload: () -> Unit = {}
+
+    init {
+        var ids = ids()
+        if (ids.isEmpty()) {                       // first start: today's settings become profile 1
+            ids = listOf(1)
+            prefs.edit().putString("ids", "1").putInt("current", 1).putInt("next", 2).putString("name:1", "My car").apply()
+        }
+        _st.value = ProfilesState(ids.map { load(it) }, prefs.getInt("current", ids.first()))
+    }
+
+    private fun ids() = prefs.getString("ids", "")!!.split(',').mapNotNull { it.toIntOrNull() }
+
+    private fun load(id: Int) = Profile(id, prefs.getString("name:$id", "Car $id")!!, prefs.getString("make:$id", "")!!,
+        prefs.getString("model:$id", "")!!, prefs.getString("year:$id", "")!!, prefs.getString("engine:$id", "")!!,
+        prefs.getString("vin:$id", "")!!, prefs.getString("notes:$id", "")!!)
+
+    private fun save(p: Profile) {
+        prefs.edit().putString("name:${p.id}", p.name).putString("make:${p.id}", p.make).putString("model:${p.id}", p.model)
+            .putString("year:${p.id}", p.year).putString("engine:${p.id}", p.engine).putString("vin:${p.id}", p.vin)
+            .putString("notes:${p.id}", p.notes).apply()
+    }
+
+    private fun publish(message: String = "") {
+        val ids = ids()
+        _st.value = ProfilesState(ids.map { load(it) }, prefs.getInt("current", ids.first()), message)
+    }
+
+    // ------------------------------------------------------------------ settings copies
+
+    private fun live(group: String) = context.getSharedPreferences(group, Context.MODE_PRIVATE)
+    private fun stored(id: Int, group: String) = context.getSharedPreferences("p${id}_$group", Context.MODE_PRIVATE)
+
+    /** Copies the keys of [from] (only [keys] if given) into [to]; [to]'s matching keys are replaced. */
+    private fun copy(from: SharedPreferences, to: SharedPreferences, keys: Set<String>? = null) {
+        val e = to.edit()
+        if (keys == null) e.clear() else keys.forEach { e.remove(it) }
+        for ((k, v) in from.all) {
+            if (keys != null && k !in keys) continue
+            @Suppress("UNCHECKED_CAST")
+            when (v) {
+                is String -> e.putString(k, v)
+                is Int -> e.putInt(k, v)
+                is Long -> e.putLong(k, v)
+                is Float -> e.putFloat(k, v)
+                is Boolean -> e.putBoolean(k, v)
+                is Set<*> -> e.putStringSet(k, v as Set<String>)
+            }
+        }
+        e.commit()
+    }
+
+    private fun saveLive(id: Int) { for ((g, keys) in GROUPS) copy(live(g), stored(id, g), keys) }
+    private fun loadLive(id: Int) { for ((g, keys) in GROUPS) copy(stored(id, g), live(g), keys) }
+
+    // ------------------------------------------------------------------ actions
+
+    fun switchTo(id: Int) {
+        val cur = _st.value.current
+        if (id == cur || id !in ids()) return
+        saveLive(cur)
+        loadLive(id)
+        prefs.edit().putInt("current", id).commit()
+        reload()
+        publish("switched to ${load(id).name}")
+        link.say("Profile: ${load(id).name}")
+    }
+
+    /** New profile: a copy of the current car's settings, or empty settings (defaults). Switches to it. */
+    fun create(name: String, copyCurrent: Boolean): Int {
+        val id = prefs.getInt("next", ids().max() + 1)
+        val cur = _st.value.current
+        saveLive(cur)
+        for ((g, _) in GROUPS) {
+            if (copyCurrent) copy(stored(cur, g), stored(id, g)) else stored(id, g).edit().clear().commit()
+        }
+        prefs.edit().putString("ids", (ids() + id).joinToString(",")).putInt("next", id + 1).commit()
+        save(Profile(id, name.ifBlank { "Car $id" }))
+        publish()
+        switchTo(id)
+        return id
+    }
+
+    fun update(p: Profile) { save(p); publish() }
+
+    /** Deletes a profile that is not the current one. */
+    fun delete(id: Int) {
+        if (id == _st.value.current || id !in ids()) return
+        val name = load(id).name
+        prefs.edit().putString("ids", ids().filter { it != id }.joinToString(","))
+            .remove("name:$id").remove("make:$id").remove("model:$id").remove("year:$id")
+            .remove("engine:$id").remove("vin:$id").remove("notes:$id").commit()
+        for ((g, _) in GROUPS) {
+            stored(id, g).edit().clear().commit()
+            context.deleteSharedPreferences("p${id}_$g")
+        }
+        publish("deleted $name")
+        link.say("Profile deleted: $name")
+    }
+
+    companion object {
+        /** Settings files that belong to a car; null = the whole file, else only these keys. */
+        val GROUPS: List<Pair<String, Set<String>?>> = listOf(
+            "link" to setOf("proto", "lastProto"),
+            "obd" to null,
+            "diag" to setOf("file"),
+            "dash" to null,
+            "dpf" to null,
+        )
+    }
+}

@@ -210,6 +210,14 @@ class Dash(private val context: Context, private val link: Link) {
 
     fun stop() { job?.cancel(); job = null }
 
+    /** Car profile switched: its DBC (with base ID and tile layout), or none. */
+    fun reloadProfile() {
+        stop()
+        val f = prefs.getString("file", null)
+        if (f != null && f in _st.value.files) select(f)
+        else { dbc = null; _st.update { it.copy(file = "", info = "", error = "", base = 0, tiles = List(DASH_TILES) { Tile() }) } }
+    }
+
     // last: needs every property above (defaults) initialised
     init { refresh(); prefs.getString("file", null)?.let { select(it) } }
 }

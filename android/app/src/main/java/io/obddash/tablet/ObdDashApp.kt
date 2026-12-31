@@ -24,10 +24,13 @@ class ObdDashApp : Application() {
         private set
     lateinit var gps: io.obddash.tablet.logs.Gps
         private set
+    lateinit var profiles: io.obddash.tablet.profile.Profiles
+        private set
 
     override fun onCreate() {
         super.onCreate()
         link = Link(this)
+        profiles = io.obddash.tablet.profile.Profiles(this, link)       // before the components read their settings
         obd = io.obddash.tablet.obd.Obd(this, link)
         dtcs = io.obddash.tablet.obd.Dtcs(this, link)
         diag = io.obddash.tablet.diag.Diag(this, link)
@@ -35,6 +38,11 @@ class ObdDashApp : Application() {
         gps = io.obddash.tablet.logs.Gps(this, link)
         logger = io.obddash.tablet.logs.Logger(this, link, obd, gps)
         dpf = io.obddash.tablet.dpf.Dpf(this, link, obd, diag)
+        logger.tag = { profiles.state.value.active?.slug?.let { "_$it" } ?: "" }
+        profiles.reload = {
+            obd.stop(); dash.stop(); dpf.stop(); diag.stopLive()
+            link.reloadProfile(); obd.reloadProfile(); diag.reloadProfile(); dash.reloadProfile(); dpf.reloadProfile()
+        }
         // background running (RunService) while OBD polls or the Dash monitors
         val scope = kotlinx.coroutines.MainScope()
         scope.launch { obd.running.collect { if (it) dpf.stop() } }          // one poller on the adapter at a time

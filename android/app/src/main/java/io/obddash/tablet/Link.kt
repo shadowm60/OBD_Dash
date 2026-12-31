@@ -167,6 +167,9 @@ class Link(private val context: Context) {
         }
     }
 
+    /** Car profile switched: re-read the protocol setting. */
+    fun reloadProfile() { _protoSetting.value = prefs.getString("proto", "A")!! }
+
     fun setProtocolSetting(v: String) {
         prefs.edit().putString("proto", v).apply()
         _protoSetting.value = v

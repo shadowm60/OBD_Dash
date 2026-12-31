@@ -58,9 +58,10 @@ class Obd(context: Context, private val link: Link) {
 
     private var job: Job? = null
 
-    private val _views = MutableStateFlow(Pids.all.associate { p ->
+    private fun storedViews() = Pids.all.associate { p ->
         p.pid to (prefs.getString("view:%02X".format(p.pid), null)?.let { runCatching { PidView.valueOf(it) }.getOrNull() }
-            ?: if (p.pid == 0x0C || p.pid == 0x0D) PidView.DIAL else PidView.TILE) })
+            ?: if (p.pid == 0x0C || p.pid == 0x0D) PidView.DIAL else PidView.TILE) }
+    private val _views = MutableStateFlow(storedViews())
     val views: StateFlow<Map<Int, PidView>> = _views.asStateFlow()
 
     fun setView(pid: Int, v: PidView) {
@@ -122,6 +123,14 @@ class Obd(context: Context, private val link: Link) {
                     _status.update { it.copy(supported = emptySet()) }
             }
         }
+    }
+
+    /** Car profile switched (only while stopped): its PID selection and layout; graphs / recording start empty. */
+    fun reloadProfile() {
+        _selected.value = prefs.getStringSet("sel", null)?.mapNotNull { it.toIntOrNull(16) }?.toSet() ?: Pids.defaults
+        _views.value = storedViews()
+        _values.value = emptyMap()
+        clearRecording()
     }
 
     fun toggle(pid: Int) {

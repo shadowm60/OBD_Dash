@@ -268,6 +268,9 @@ class Obd(context: Context, private val link: Link) {
         }
     }
 
+    /** Supported PIDs of all ECUs (for the DPF page). */
+    suspend fun discoverPids(e: Elm327): Set<Int> = discover(e)
+
     /** 01 00, 01 20, .. as long as the bitmap says the next range exists; all ECUs together. */
     private suspend fun discover(e: Elm327): Set<Int> {
         val s = HashSet<Int>()

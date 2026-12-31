@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
         val dtcs = (application as ObdDashApp).dtcs
         val diag = (application as ObdDashApp).diag
         setContent { App(link, obd, dtcs, diag, { pickDb.launch(arrayOf("text/*", "application/octet-stream")) },
-            (application as ObdDashApp).dash, { pickDbc.launch(arrayOf("*/*")) }, (application as ObdDashApp).logger, problem.value, ::fixProblem) }
+            (application as ObdDashApp).dash, { pickDbc.launch(arrayOf("*/*")) }, (application as ObdDashApp).logger, (application as ObdDashApp).dpf, problem.value, ::fixProblem) }
         checkReady()
     }
 

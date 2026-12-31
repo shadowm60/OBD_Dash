@@ -387,6 +387,14 @@ class Diag(private val context: Context, private val link: Link) {
         return b.toString()
     }
 
+    /** One block of fields (DPF page): data after the echoed request, or an error text. */
+    suspend fun readBlock(ecuName: String, request: List<Int>): Pair<ByteArray?, String?> {
+        val ecu = ecuByName(ecuName) ?: return null to "ECU $ecuName not in ${_st.value.file}"
+        val a = ask(ecu, ByteArray(request.size) { request[it].toByte() }, 1500)
+        val d = a.data ?: return null to (a.error ?: a.nrc?.let { "NRC %02X".format(it) } ?: "no answer")
+        return d.copyOfRange(minOf(request.size, d.size), d.size) to null
+    }
+
     fun fieldsOf(req: ByteArray): List<Field> {
         val ecu = ecuByName(_st.value.ecu) ?: return emptyList()
         return _st.value.db?.fieldsFor(ecu, req.map { it.toInt() and 0xFF }) ?: emptyList()

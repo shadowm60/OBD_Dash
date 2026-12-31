@@ -118,7 +118,22 @@ class SimTransport(private val carProto: Char = '6') : BaseTransport() {
         return when (pid) {
             0x00 -> listOf(0x1C, 0x3E, 0x80, 0x03)
             0x20 -> listOf(0x00, 0x00, 0x00, 0x01)
-            0x40 -> listOf(0x40, 0x00, 0x00, 0x00)
+            0x40 -> listOf(0x40, 0x00, 0x00, 0x01)              // 42, next range
+            // diesel after-treatment: 2 min soot cycle, the last 20 s a regeneration
+            0x60 -> listOf(0x00, 0x00, 0x01, 0x51)              // 78 7A 7C, next range
+            0x80 -> listOf(0x08, 0x20, 0x00, 0x01)              // 85 8B, next range
+            0xA0 -> listOf(0x04, 0x00, 0x00, 0x00)              // A6
+            0x78 -> { val (t, _) = dpfSim(s, wave); val e = ((t + 60 + 40) * 10).toInt(); val e2 = ((t - 20 + 40) * 10).toInt()
+                listOf(0x03, e shr 8, e and 0xFF, e2 shr 8, e2 and 0xFF, 0, 0, 0, 0) }
+            0x7A -> { val (_, load) = dpfSim(s, wave); val dp = ((1.0 + load * 18 + wave * 2) * 100).toInt()
+                val pin = ((103.0 + load * 18 + wave * 2) * 100).toInt(); val pout = (102.0 * 100).toInt()
+                listOf(0x07, dp shr 8, dp and 0xFF, pin shr 8, pin and 0xFF, pout shr 8, pout and 0xFF) }
+            0x7C -> { val (t, _) = dpfSim(s, wave); val a = ((t + 40) * 10).toInt(); val b = ((t - 25 + 40) * 10).toInt()
+                listOf(0x03, a shr 8, a and 0xFF, b shr 8, b and 0xFF, 0, 0, 0, 0) }
+            0x8B -> { val (_, load) = dpfSim(s, wave); val regen = s % 120 >= 100
+                listOf(0x73, if (regen) 0x03 else 0x00, (load * 255).toInt(), 0x02, 0x58, 0x01, 0xC2) }   // 600 min, 450 km
+            0x85 -> listOf(0x05, 0x00, 0x14, 0x00, 0x00, 160, 0, 0, 0, 0)                                    // 0.1 l/h, 63 %
+            0xA6 -> { val o = (1234567 + s * 0.2).toLong(); listOf((o shr 24).toInt() and 0xFF, (o shr 16).toInt() and 0xFF, (o shr 8).toInt() and 0xFF, o.toInt() and 0xFF) }
             0x04 -> listOf((wave * 255).toInt())
             0x05 -> listOf((40 + minOf(90.0, s / 2)).toInt())
             0x06 -> listOf(128 + (kotlin.math.sin(s) * 10).toInt())
@@ -132,6 +147,12 @@ class SimTransport(private val carProto: Char = '6') : BaseTransport() {
             0x42 -> listOf(0x31, 0x38)
             else -> null
         }
+    }
+
+    /** (DPF inlet temperature °C, soot load 0..1): load builds up over 100 s, then 20 s regen at ~600 °C. */
+    private fun dpfSim(s: Double, wave: Double): Pair<Double, Double> {
+        val c = s % 120
+        return if (c < 100) (240 + wave * 120) to c / 100 else (600 + wave * 30) to 1 - (c - 100) / 20
     }
 
     /**

@@ -20,6 +20,8 @@ class ObdDashApp : Application() {
         private set
     lateinit var logger: io.obddash.tablet.logs.Logger
         private set
+    lateinit var dpf: io.obddash.tablet.dpf.Dpf
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -29,11 +31,14 @@ class ObdDashApp : Application() {
         diag = io.obddash.tablet.diag.Diag(this, link)
         dash = io.obddash.tablet.dash.Dash(this, link)
         logger = io.obddash.tablet.logs.Logger(this, link, obd)
+        dpf = io.obddash.tablet.dpf.Dpf(this, link, obd, diag)
         // background running (RunService) while OBD polls or the Dash monitors
         val scope = kotlinx.coroutines.MainScope()
+        scope.launch { obd.running.collect { if (it) dpf.stop() } }          // one poller on the adapter at a time
         scope.launch {
-            combine(obd.running, dash.state.map { it.running }.distinctUntilChanged(), logger.state.map { it.parFile.isNotEmpty() || it.canFile.isNotEmpty() }.distinctUntilChanged()) { o, d, l ->
-                if (!o && !d) null else listOfNotNull(if (o) "OBD polling" else null, if (d) "Dash monitor" else null,
+            combine(obd.running, dash.state.map { it.running }.distinctUntilChanged(), logger.state.map { it.parFile.isNotEmpty() || it.canFile.isNotEmpty() }.distinctUntilChanged(),
+                    dpf.state.map { it.running }.distinctUntilChanged()) { o, d, l, f ->
+                if (!o && !d && !f) null else listOfNotNull(if (o) "OBD polling" else null, if (d) "Dash monitor" else null, if (f) "DPF monitor" else null,
                     if (l) "logging to files" else null).joinToString(", ") + " (tap to open)"
             }.distinctUntilChanged().drop(1).collect { text ->              // drop(1): nothing runs at start
                 RunService.update(this@ObdDashApp, text)

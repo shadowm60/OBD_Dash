@@ -109,7 +109,7 @@ fun Graph(pid: Pid, history: List<io.obddash.tablet.obd.Point>, now: Long, modif
     val last = pts.lastOrNull()?.takeIf { now - it.axisMs < 10_000 }
     Column(modifier.panel().padding(horizontal = 12.dp, vertical = 8.dp)) {
         androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.Bottom) {
-            Text(pid.name, color = C.Grey, fontSize = 16.sp, modifier = Modifier.weight(1f))
+            Text(pid.name, color = C.Grey, fontSize = 16.sp, modifier = Modifier.weight(1f), maxLines = 1)
             Text(if (last != null) pid.format(last.value) else "--", color = C.Text, fontSize = 28.sp, fontWeight = FontWeight.Bold)
             Text(" ${pid.unit}", color = C.Grey, fontSize = 15.sp)
         }
@@ -130,10 +130,11 @@ fun Graph(pid: Pid, history: List<io.obddash.tablet.obd.Point>, now: Long, modif
                 drawContext.canvas.nativeCanvas.drawText(pid.format(hi - (hi - lo) * k / 2f), 0f,
                     (y + paint.textSize / 3).coerceIn(paint.textSize, h), paint)
             }
-            for (sec in listOf(15, 30, 45)) {
-                val x = left + w * (1 - sec * 1000f / windowMs)
+            for (q in if (w < 260.dp.toPx()) listOf(2) else listOf(1, 2, 3)) {         // narrow graph: middle label only
+                val ago = windowMs * q / 4
+                val x = left + w * (1 - ago.toFloat() / windowMs)
                 drawLine(C.Border, Offset(x, 0f), Offset(x, h), strokeWidth = 1f)
-                drawContext.canvas.nativeCanvas.drawText("-${sec}s", x + 3, h - 3, paint)
+                drawContext.canvas.nativeCanvas.drawText(if (ago >= 60_000) "-" + (if (ago % 60_000 == 0L) "${ago / 60_000}" else "%.1f".format(java.util.Locale.ROOT, ago / 60_000.0)) + "min" else "-${ago / 1000}s", x + 3, h - 3, paint)
             }
             // separator: dashed amber line where OBD was started again (the stopped time is cut out)
             val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(8.dp.toPx(), 6.dp.toPx()))
